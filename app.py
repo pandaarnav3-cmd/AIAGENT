@@ -20,23 +20,44 @@ from werkzeug.security import check_password_hash, generate_password_hash
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-MONGO_URI = os.environ.get("MONGO_URI", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
-GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b").strip()
-GROQ_EXTRA_FALLBACK_MODEL = os.environ.get("GROQ_EXTRA_FALLBACK_MODEL", "qwen/qwen3.8-27b").strip()
-JWT_SECRET = os.environ.get("JWT_SECRET", "").strip()
-HOST = os.environ.get("HOST", "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1")
-PORT = int(os.environ.get("PORT", "5500"))
+def _env(name: str, default: str = "") -> str:
+    val = os.environ.get(name, default).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    return val
 
+
+MONGO_URI = _env("MONGO_URI")
+MONGO_DB_NAME = _env("MONGO_DB_NAME", "trackora") or "trackora"
+GEMINI_API_KEY = _env("GEMINI_API_KEY")
+GEMINI_MODEL = _env("GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+GROQ_API_KEY = _env("GROQ_API_KEY")
+GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODEL = _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
+GROQ_EXTRA_FALLBACK_MODEL = _env("GROQ_EXTRA_FALLBACK_MODEL", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b"
+JWT_SECRET = _env("JWT_SECRET")
+HOST = _env("HOST", "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1")
+PORT = int(_env("PORT", "5500") or "5500")
+
+missing = []
 if not MONGO_URI:
-    raise RuntimeError("MONGO_URI is not set in .env")
+    missing.append("MONGO_URI")
 if not GEMINI_API_KEY and not GROQ_API_KEY:
-    raise RuntimeError("Set at least one of GEMINI_API_KEY or GROQ_API_KEY in .env")
+    missing.append("GEMINI_API_KEY (or GROQ_API_KEY)")
 if not JWT_SECRET:
-    raise RuntimeError("JWT_SECRET is not set in .env")
+    missing.append("JWT_SECRET")
+if missing:
+    raise RuntimeError(
+        "Missing required environment variable(s): "
+        + ", ".join(missing)
+        + ". Set them in Render's Environment tab or your local .env file."
+    )
+
+if not MONGO_URI.startswith(("mongodb://", "mongodb+srv://")):
+    raise RuntimeError(
+        "MONGO_URI must start with 'mongodb://' or 'mongodb+srv://'. "
+        "Check the value in Render's Environment tab (do not include 'MONGO_URI=' in the value)."
+    )
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB limit
@@ -50,7 +71,10 @@ mongo_client = MongoClient(
     serverSelectionTimeoutMS=10000,
     connect=False,
 )
-db = mongo_client.get_default_database()
+try:
+    db = mongo_client.get_default_database()
+except Exception:
+    db = mongo_client[MONGO_DB_NAME]
 users_col = db["pilot_users"]
 chats_col = db["pilot_chats"]
 

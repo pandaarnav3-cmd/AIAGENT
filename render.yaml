@@ -4,14 +4,18 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
+    startCommand: gunicorn app:app --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 120
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: MONGO_URI
         sync: false
+      - key: MONGO_DB_NAME
+        value: trackora
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
