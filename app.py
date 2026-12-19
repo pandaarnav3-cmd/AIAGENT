@@ -1,11 +1,13 @@
 """PANDAOX – Personal AI Assistant Flask backend with MongoDB Atlas, Gemini, and Groq."""
 
+import base64
 import os
+import random
 import re
 import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 import certifi
 import jwt
@@ -402,7 +404,7 @@ def call_gemini(history: list, mode: str, *, use_vision: bool = False) -> str:
 
 
 IMG_GEN_RE = re.compile(
-    r"\b(generate|create|make|draw|design|render|paint|produce|sketch)\b.{0,28}\b(image|photo|picture|illustration|logo|wallpaper|portrait|artwork|icon|poster|pic)\b",
+    r"\b(generate|create|make|draw|design|render|paint|produce|sketch)\b.{0,28}\b(image|photo|picture|illustration|logo|wallpaper|portrait|artwork|icon|poster|pic)\b|\btext\s+to\s+image\b",
     re.IGNORECASE,
 )
 
@@ -414,58 +416,88 @@ def _is_image_gen_request(text: str) -> bool:
     return bool(IMG_GEN_RE.search(t))
 
 
+def _clean_image_prompt(prompt: str) -> str:
+    cleaned = re.sub(
+        r"^(please\s+)?(can you\s+)?(generate|create|make|draw|design|paint|render|give me|show me)\s+(me\s+)?(an?\s+)?(realistic\s+)?(image|photo|picture|pic|illustration|artwork|logo|wallpaper|portrait|poster)\s+(of|for|showing|with)?\s*",
+        "",
+        (prompt or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    return cleaned or (prompt or "").strip()
+
+
+def _call_pollinations_image(prompt: str):
+    """Free backup text-to-image generator when Gemini image quota is 0."""
+    clean = _clean_image_prompt(prompt)
+    seed = random.randint(1, 9_999_999)
+    encoded = quote(clean[:400], safe="")
+    url = f"https://image.pollinations.ai/prompt/{encoded}"
+    resp = requests.get(
+        url,
+        params={"width": 1024, "height": 1024, "seed": seed, "nologo": "true"},
+        timeout=35,
+    )
+    ct = (resp.headers.get("Content-Type") or "").lower()
+    if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
+        b64 = base64.b64encode(resp.content).decode("ascii")
+        mime = ct.split(";", 1)[0].strip() or "image/jpeg"
+        return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
+    raise RuntimeError(f"Backup image service returned HTTP {resp.status_code}.")
+
+
 def call_gemini_image(prompt: str):
-    """Generate an image using GEMINI_IMAGE_API_KEY (falls back across image models)."""
+    """Try GEMINI_IMAGE_API_KEY first, then automatically fall back to free Pollinations AI."""
     api_key = GEMINI_IMAGE_API_KEY or GEMINI_API_KEY
-    if not api_key:
-        raise RuntimeError("No GEMINI_IMAGE_API_KEY is configured.")
-
-    models = []
-    for candidate in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image"):
-        if candidate and candidate not in models:
-            models.append(candidate)
-
     last_err = ""
-    quota_hit = False
-    for model in models:
-        resp = requests.post(
-            f"{GEMINI_BASE_URL}/{model}:generateContent",
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
-            },
-            timeout=45,
-        )
-        if resp.status_code == 429:
-            quota_hit = True
-            last_err = f"{model} returned HTTP 429 (quota limit reached / billing required on Free Tier)."
-            continue
-        if not resp.ok:
+
+    if api_key:
+        models = []
+        for candidate in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image"):
+            if candidate and candidate not in models:
+                models.append(candidate)
+
+        for model in models:
             try:
-                msg = resp.json().get("error", {}).get("message", resp.text)
-            except ValueError:
-                msg = resp.text
-            last_err = f"{model}: {msg}"
-            continue
+                resp = requests.post(
+                    f"{GEMINI_BASE_URL}/{model}:generateContent",
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+                    },
+                    timeout=18,
+                )
+            except requests.RequestException as exc:
+                last_err = f"{model}: {exc}"
+                continue
 
-        data = resp.json()
-        parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-        caption_parts = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
-        for p in parts:
-            inline = p.get("inlineData") or p.get("inline_data")
-            if inline and inline.get("data"):
-                mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-                return f"data:{mime};base64,{inline['data']}", "\n".join(caption_parts).strip()
-        last_err = f"{model} did not return an image."
+            if resp.status_code == 429:
+                print(f"[image-fallback] Gemini ({model}) quota 429 -> switching to Pollinations AI")
+                last_err = f"{model} returned HTTP 429 (quota limit reached)."
+                break
+            if not resp.ok:
+                try:
+                    msg = resp.json().get("error", {}).get("message", resp.text)
+                except ValueError:
+                    msg = resp.text
+                last_err = f"{model}: {msg}"
+                continue
 
-    if quota_hit:
-        raise RuntimeError(
-            "Image generation quota is currently 0 on this Google AI Studio key (Free Tier). "
-            "Enable billing on the project in Google AI Studio to generate images. "
-            "Image upload & Q&A works right now using this same key!"
-        )
-    raise RuntimeError(f"Could not generate image: {last_err}")
+            data = resp.json()
+            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+            caption_parts = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
+            for p in parts:
+                inline = p.get("inlineData") or p.get("inline_data")
+                if inline and inline.get("data"):
+                    mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                    return f"data:{mime};base64,{inline['data']}", "\n".join(caption_parts).strip()
+            last_err = f"{model} did not return an image."
+
+    # Automatic backup so text-to-image works immediately even on Gemini Free Tier
+    try:
+        return _call_pollinations_image(prompt)
+    except (requests.RequestException, RuntimeError) as exc:
+        raise RuntimeError(f"Could not generate image. Gemini: {last_err} | Backup: {exc}")
 
 
 def call_groq(history: list, mode: str, model: str) -> str:
