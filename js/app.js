@@ -1173,7 +1173,24 @@ async function send(text) {
     const firstTurn = !S.chatId;
     S.chatId = d.chat_id;
     S.chatUserTurns += 1;
-    pending.replaceChildren(render(d.reply)); scrollDown();
+    pending.innerHTML = '';
+    if (d.image_url) {
+      const img = document.createElement('img');
+      img.src = d.image_url;
+      img.alt = displayText;
+      img.className = 'msg-img';
+      pending.append(img);
+    }
+    if (d.reply) pending.append(render(d.reply));
+    if (d.image_url) {
+      const dl = document.createElement('a');
+      dl.href = d.image_url;
+      dl.download = 'pandaox-image.png';
+      dl.className = 'img-download';
+      dl.textContent = 'Download image';
+      pending.append(dl);
+    }
+    scrollDown();
     if (d.title) $('chatTitle').textContent = d.title;
     if (typeof d.used_today === 'number' && typeof d.daily_limit === 'number') {
       renderUsageBar(d.used_today, d.daily_limit, !!d.is_unlimited);

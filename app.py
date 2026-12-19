@@ -401,6 +401,19 @@ def call_gemini(history: list, mode: str, *, use_vision: bool = False) -> str:
     return reply
 
 
+IMG_GEN_RE = re.compile(
+    r"\b(generate|create|make|draw|design|render|paint|produce|sketch)\b.{0,28}\b(image|photo|picture|illustration|logo|wallpaper|portrait|artwork|icon|poster|pic)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_image_gen_request(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or len(t) > 300:
+        return False
+    return bool(IMG_GEN_RE.search(t))
+
+
 def call_gemini_image(prompt: str):
     """Generate an image using GEMINI_IMAGE_API_KEY (falls back across image models)."""
     api_key = GEMINI_IMAGE_API_KEY or GEMINI_API_KEY
@@ -947,14 +960,22 @@ def chat():
         user_msg["image_url"] = f"data:{parsed_img['mime_type']};base64,{parsed_img['data']}"
     history.append(user_msg)
 
+    generated_image_url = None
     try:
         if parsed_img:
             reply = call_gemini(history, mode, use_vision=True)
             provider = f"Gemini Vision ({GEMINI_VISION_MODEL})"
+        elif _is_image_gen_request(message):
+            generated_image_url, caption = call_gemini_image(message)
+            reply = caption or "Here is your generated image."
+            provider = f"Gemini Image ({GEMINI_IMAGE_MODEL})"
         else:
             reply, provider = generate_reply(history, mode)
-    except (requests.RequestException, RuntimeError) as exc:
+    except requests.RequestException as exc:
         return jsonify({"error": str(exc)}), 502
+    except RuntimeError as exc:
+        code = 429 if "quota" in str(exc).lower() else 502
+        return jsonify({"error": str(exc)}), code
 
     reply = fix_youtube_links(reply, fallback_query=message)
 
@@ -967,6 +988,8 @@ def chat():
         user_msg_store["image_url"] = f"data:{parsed_img['mime_type']};base64,{parsed_img['data']}"
 
     assistant_msg = {"role": "assistant", "content": reply, "created_at": utc_now()}
+    if generated_image_url:
+        assistant_msg["image_url"] = generated_image_url
 
     if existing_chat:
         title = existing_chat.get("title", "Untitled")
@@ -991,16 +1014,17 @@ def chat():
         inserted = chats_col.insert_one(new_doc)
         chat_id_str = str(inserted.inserted_id)
 
-    return jsonify(
-        {
-            "chat_id": chat_id_str,
-            "title": title,
-            "reply": reply,
-            "used_today": used_today + 1,
-            "daily_limit": daily_limit,
-            "is_unlimited": unlimited,
-        }
-    )
+    resp_body = {
+        "chat_id": chat_id_str,
+        "title": title,
+        "reply": reply,
+        "used_today": used_today + 1,
+        "daily_limit": daily_limit,
+        "is_unlimited": unlimited,
+    }
+    if generated_image_url:
+        resp_body["image_url"] = generated_image_url
+    return jsonify(resp_body)
 
 
 @app.post("/api/image")
