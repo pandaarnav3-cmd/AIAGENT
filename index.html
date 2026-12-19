@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pilot – Personal AI Assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- Auth -->
+<div id="auth" class="auth" hidden>
+  <form id="authForm" class="auth-card">
+    <h1>Pilot</h1>
+    <p class="muted" id="authSub">Sign in to continue your conversations.</p>
+    <input id="aName" type="text" placeholder="Name" autocomplete="name" hidden>
+    <input id="aEmail" type="email" placeholder="Email" autocomplete="email" required>
+    <input id="aPass" type="password" placeholder="Password (min 8 characters)" autocomplete="current-password" minlength="8" required>
+    <p id="authErr" class="error" role="alert"></p>
+    <button class="btn primary" type="submit" id="authBtn">Sign in</button>
+    <button class="link" type="button" id="authSwitch">Create an account</button>
+  </form>
+</div>
+
+<!-- App -->
+<div id="app" class="app" hidden>
+  <aside id="sidebar" class="sidebar">
+    <button class="btn primary block" id="newChat">+ New chat</button>
+    <nav id="chatList" class="chat-list" aria-label="Chat history"></nav>
+    <div class="user-row">
+      <span id="userName" class="user-name"></span>
+      <button class="link" id="logout">Log out</button>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn menu" id="menuBtn" aria-label="Open history">☰</button>
+      <h2 id="chatTitle">New chat</h2>
+      <select id="mode" aria-label="Assistant mode">
+        <option value="auto">Auto</option>
+        <option value="code">Code</option>
+        <option value="study">Study</option>
+        <option value="project">Project ideas</option>
+        <option value="write">Writing</option>
+      </select>
+    </header>
+
+    <section id="messages" class="messages" aria-live="polite">
+      <div id="empty" class="empty">
+        <h2>What are you working on?</h2>
+        <div class="chips">
+          <button data-p="Explain how recursion works with a Python example.">Explain recursion</button>
+          <button data-p="Turn this idea into a project plan: a habit tracker app for students.">Plan a project</button>
+          <button data-p="Make me a 7-day study plan to learn SQL.">Study plan</button>
+          <button data-p="Write a professional email asking my manager for a deadline extension.">Draft an email</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="composer">
+      <div class="box">
+        <textarea id="input" rows="1" placeholder="Message Pilot…" aria-label="Message"></textarea>
+        <button id="send" class="send" aria-label="Send">Send</button>
+      </div>
+      <p class="muted small" id="provider">Enter to send · Shift+Enter for a new line</p>
+    </footer>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="js/app.js?v=2"></script>
+</body>
+</html>
