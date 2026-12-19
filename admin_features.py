@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -162,12 +163,31 @@ DEFAULT_CAREERS = [
 SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
 
+def _app_tz():
+    try:
+        offset_min = int(os.environ.get("APP_TZ_OFFSET_MINUTES", "330"))
+    except ValueError:
+        offset_min = 330  # Default IST (+05:30)
+    return timezone(timedelta(minutes=offset_min))
+
+
 def _utc_now():
     return datetime.now(timezone.utc)
 
 
+def _local_now():
+    return datetime.now(_app_tz())
+
+
 def _today_key():
-    return _utc_now().strftime("%Y-%m-%d")
+    """Date bucket in app local timezone so daily usage resets cleanly at 12:00 AM midnight."""
+    return _local_now().strftime("%Y-%m-%d")
+
+
+def _next_midnight_iso():
+    now_local = _local_now()
+    next_mid = (now_local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return next_mid.isoformat()
 
 
 def _iso(val):
@@ -456,6 +476,8 @@ def create_feature_blueprint(
                         "daily_limit": limit,
                         "used_today": used,
                         "remaining_today": None if unlimited else max(0, limit - used),
+                        "resets_at": _next_midnight_iso(),
+                        "reset_label": "Resets daily at 12:00 AM IST",
                         "plan_expires_at": _iso(user.get("plan_expires_at")),
                     }
             except jwt.InvalidTokenError:
@@ -485,6 +507,8 @@ def create_feature_blueprint(
                 "is_unlimited": unlimited,
                 "daily_limit": limit,
                 "remaining_today": None if unlimited else max(0, limit - used),
+                "resets_at": _next_midnight_iso(),
+                "reset_label": "Resets daily at 12:00 AM IST",
                 "chat_question_limit": None if unlimited else 2,
                 "plan_slug": g.user.get("plan_slug", "free"),
                 "payment_status": g.user.get("payment_status", "free"),
@@ -702,7 +726,7 @@ def create_feature_blueprint(
         email_ok = hmac.compare_digest(email, admin_email.lower())
         pass_ok = hmac.compare_digest(password, admin_password)
         if not (email_ok and pass_ok):
-            return jsonify({"error": "Invalid admin email or password."}), 401
+            return jsonify({"error": "Invalid admin user ID or password."}), 401
 
         settings = get_settings()
         token = make_admin_token(int(settings.get("admin_token_version", 0)))

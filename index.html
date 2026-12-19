@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-<link rel="stylesheet" href="css/style.css?v=8">
+<link rel="stylesheet" href="css/style.css?v=11">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -82,22 +82,29 @@
       <button type="button" class="feature-btn" id="navResume" data-view="resume">Create Your Resume</button>
       <button type="button" class="feature-btn" id="navBilling" data-view="billing">Billing &amp; Usage</button>
     </div>
+    <div class="history-label">Your History</div>
     <nav id="chatList" class="chat-list" aria-label="Chat history"></nav>
     <div id="usageBox" class="usage-box" hidden>
       <div class="usage-row"><span>Daily usage</span><span id="usageLabel">0 / 20</span></div>
       <div class="usage-bar"><div id="usageFill" class="usage-fill"></div></div>
+      <div class="usage-reset">Resets daily at 12:00 AM</div>
     </div>
     <div class="user-row">
-      <span id="userName" class="user-name"></span>
+      <button type="button" class="user-profile-btn" id="openSettingsBtn" aria-label="Open Settings" title="Settings">
+        <span id="userName" class="user-name"></span>
+        <svg class="gear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
       <button class="link" id="logout">Log out</button>
     </div>
-    <button type="button" class="delete-acct-btn" id="deleteAccountBtn">Delete account</button>
   </aside>
   <div id="scrim" class="scrim"></div>
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn menu" id="menuBtn" aria-label="Open history">☰</button>
+      <button class="icon-btn menu" id="menuBtn" aria-label="Open history">☰ <span class="menu-text">History</span></button>
       <h2 id="chatTitle">New chat</h2>
       <select id="mode" aria-label="Assistant mode">
         <option value="auto">Auto</option>
@@ -105,6 +112,7 @@
         <option value="study">Study</option>
         <option value="project">Project ideas</option>
         <option value="write">Writing</option>
+        <option value="image">Create Image</option>
       </select>
     </header>
 
@@ -122,7 +130,20 @@
     </section>
 
     <footer class="composer" id="chatComposer">
+      <div id="attachPreview" class="attach-preview" hidden>
+        <img id="attachThumb" alt="Selected image preview">
+        <span id="attachName" class="attach-name"></span>
+        <button type="button" id="attachClear" class="attach-clear" aria-label="Remove image">✕</button>
+      </div>
       <div class="box">
+        <input type="file" id="imageFile" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+        <button type="button" id="attachBtn" class="attach-btn" title="Upload an image to ask about it" aria-label="Upload image">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <path d="M21 15l-5-5L5 21"></path>
+          </svg>
+        </button>
         <textarea id="input" rows="1" placeholder="Message PANDAOX…" aria-label="Message"></textarea>
         <button id="send" class="send" aria-label="Send">Send</button>
       </div>
@@ -227,6 +248,53 @@
         <div id="cResult" class="career-result" hidden></div>
       </div>
     </section>
+
+    <!-- User Settings Panel (Profile, Billing Status, Delete Account) -->
+    <section id="panelSettings" class="tool-panel" hidden>
+      <div class="tool-inner settings-inner">
+        <div class="tool-header">
+          <div>
+            <h2>Settings</h2>
+            <p class="muted">Manage your profile, billing status, and account.</p>
+          </div>
+          <button type="button" class="btn" data-back-chat>Back to chat</button>
+        </div>
+
+        <div class="card-panel">
+          <h3>Profile</h3>
+          <div class="settings-profile">
+            <div id="setAvatar" class="settings-avatar"></div>
+            <div class="settings-profile-info">
+              <div class="settings-row-line"><span class="muted">Name</span><strong id="setProfileName">—</strong></div>
+              <div class="settings-row-line"><span class="muted">Email</span><span id="setProfileEmail">—</span></div>
+              <div class="settings-row-line"><span class="muted">Account Status</span><span id="setAccountStatus" class="pill good">Active</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-panel">
+          <div class="panel-bar">
+            <h3>Billing Status</h3>
+            <button type="button" class="btn" id="setOpenBillingBtn">View Plans</button>
+          </div>
+          <div class="settings-kv">
+            <div class="settings-row-line"><span class="muted">Current Plan</span><strong id="setPlanName">FREE</strong></div>
+            <div class="settings-row-line"><span class="muted">Payment Status</span><span id="setPaymentStatus" class="pill">free</span></div>
+            <div class="settings-row-line"><span class="muted">Daily Conversations</span><strong id="setDailyUsage">Loading…</strong></div>
+            <div class="settings-row-line" id="setExpiryRow" hidden><span class="muted">Plan Expires</span><span id="setPlanExpiry">—</span></div>
+          </div>
+        </div>
+
+        <div class="card-panel danger-zone">
+          <h3>Danger Zone</h3>
+          <p class="muted small" style="margin:0">Permanently delete your PANDAOX account along with all saved chats, resumes, usage logs, and payment records. This action cannot be undone.</p>
+          <div class="btn-row">
+            <button type="button" class="btn" id="settingsLogoutBtn">Log out</button>
+            <button type="button" class="btn danger" id="deleteAccountBtn">Delete account</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -249,6 +317,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-<script src="js/app.js?v=11"></script>
+<script src="js/app.js?v=15"></script>
 </body>
 </html>

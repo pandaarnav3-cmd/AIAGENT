@@ -23,6 +23,7 @@ const S = {
   usedToday: 0,
   chatUserTurns: 0,
   limitLocked: false,
+  pendingImage: null, // { mime_type, data, data_url, name }
 };
 
 /* ---------- Toasts & Custom Modal ---------- */
@@ -166,6 +167,13 @@ function setAuthStep(step, email = '') {
 function showAuth() {
   $('app').hidden = true;
   $('auth').hidden = false;
+  S.authEmail = '';
+  $('aEmail').value = '';
+  try {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      window.google.accounts.id.disableAutoSelect();
+    }
+  } catch { /* ignore */ }
   setAuthStep('email');
 }
 
@@ -277,41 +285,38 @@ function finishAuth(data) {
   showSplashThenApp(data.user);
 }
 
-async function handleGoogleCredential(response) {
+async function handleGoogleAccessToken(tokenResponse) {
   $('authErr').textContent = '';
+  if (!tokenResponse || tokenResponse.error) {
+    if (tokenResponse && tokenResponse.error !== 'popup_closed_by_user') {
+      $('authErr').textContent = 'Google sign-in was cancelled or failed. Please try again.';
+    }
+    return;
+  }
   try {
-    const d = await api('/api/auth/google', 'POST', { credential: response.credential });
+    const d = await api('/api/auth/google', 'POST', { access_token: tokenResponse.access_token });
     finishAuth(d);
   } catch (err) {
     $('authErr').textContent = err.message;
   }
 }
 
-function mountGoogleButton(attempt = 0) {
+function initGoogleOAuth(attempt = 0) {
   if (!S.googleClientId || S.googleReady) return;
-  const gsi = window.google && window.google.accounts && window.google.accounts.id;
-  if (!gsi) {
-    if (attempt < 20) setTimeout(() => mountGoogleButton(attempt + 1), 250);
+  const oauth2 = window.google && window.google.accounts && window.google.accounts.oauth2;
+  if (!oauth2) {
+    if (attempt < 20) setTimeout(() => initGoogleOAuth(attempt + 1), 250);
     return;
   }
-  gsi.initialize({
+  S.googleTokenClient = oauth2.initTokenClient({
     client_id: S.googleClientId,
-    callback: handleGoogleCredential,
-    auto_select: false,
+    scope: 'openid email profile',
+    callback: handleGoogleAccessToken,
   });
-  const slot = $('googleRenderSlot');
-  slot.innerHTML = '';
-  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  gsi.renderButton(slot, {
-    theme: dark ? 'filled_black' : 'outline',
-    size: 'large',
-    shape: 'pill',
-    text: 'continue_with',
-    width: Math.min(360, slot.parentElement.clientWidth || 360),
-    logo_alignment: 'center',
-  });
-  slot.hidden = false;
-  $('googleFallbackBtn').hidden = true;
+  // Always keep our clean generic "Continue with Google" button visible
+  // so no email/name is shown before the user clicks it.
+  $('googleRenderSlot').hidden = true;
+  $('googleFallbackBtn').hidden = false;
   S.googleReady = true;
 }
 
@@ -320,7 +325,7 @@ async function initAuthConfig() {
     const cfg = await api('/api/config');
     if (cfg.google_enabled && cfg.google_client_id) {
       S.googleClientId = cfg.google_client_id;
-      mountGoogleButton();
+      initGoogleOAuth();
     }
   } catch {
     // Keep fallback button visible if config request fails
@@ -328,9 +333,18 @@ async function initAuthConfig() {
 }
 
 $('googleFallbackBtn').onclick = () => {
-  $('authErr').textContent = S.googleClientId
-    ? 'Google Sign-In is still loading. Please try again in a moment.'
-    : 'Google Sign-In is ready — add GOOGLE_CLIENT_ID to .env (and Render Environment Variables) to enable it.';
+  $('authErr').textContent = '';
+  if (!S.googleClientId) {
+    $('authErr').textContent = 'Google Sign-In is ready — add GOOGLE_CLIENT_ID to .env (and Render Environment Variables) to enable it.';
+    return;
+  }
+  if (!S.googleTokenClient) {
+    initGoogleOAuth();
+    $('authErr').textContent = 'Google Sign-In is loading. Please click Continue with Google again in a moment.';
+    return;
+  }
+  // Open Google's official account chooser ONLY when clicked
+  S.googleTokenClient.requestAccessToken({ prompt: 'select_account' });
 };
 $('emailEditBtn').onclick = () => setAuthStep('email', S.authEmail);
 $('authSwitch').onclick = () => {
@@ -424,17 +438,22 @@ function syncComposerState() {
   if (dailyFull) {
     sendBtn.disabled = true;
     input.disabled = true;
+    if ($('attachBtn')) $('attachBtn').disabled = true;
     input.placeholder = 'Daily limit reached — open Billing or contact admin';
     $('provider').textContent = `Daily limit reached (${S.usedToday} / ${S.dailyLimit}).`;
   } else if (chatFull) {
     sendBtn.disabled = true;
     input.disabled = true;
+    if ($('attachBtn')) $('attachBtn').disabled = true;
     input.placeholder = 'Chat limit reached (2/2) — click + New chat to continue';
     $('provider').textContent = 'New chat limit reached. Click "+ New chat" to continue.';
   } else {
     input.disabled = false;
     sendBtn.disabled = !!S.busy;
-    input.placeholder = 'Message PANDAOX…';
+    if ($('attachBtn')) $('attachBtn').disabled = !!S.busy;
+    input.placeholder = $('mode').value === 'image'
+      ? 'Describe the image you want to create…'
+      : 'Message PANDAOX or attach an image…';
     $('provider').textContent = 'Enter to send · Shift+Enter for a new line';
   }
 }
@@ -482,8 +501,10 @@ function switchView(view) {
   $('panelBilling').hidden = view !== 'billing';
   $('panelResume').hidden = view !== 'resume';
   $('panelCareer').hidden = view !== 'career';
+  $('panelSettings').hidden = view !== 'settings';
 
   document.querySelectorAll('.feature-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  if ($('openSettingsBtn')) $('openSettingsBtn').classList.toggle('active', view === 'settings');
 
   if (view === 'billing') {
     $('chatTitle').textContent = 'Billing & Plans';
@@ -494,10 +515,70 @@ function switchView(view) {
   } else if (view === 'career') {
     $('chatTitle').textContent = 'Career & Skill Advisor';
     loadCareers();
+  } else if (view === 'settings') {
+    $('chatTitle').textContent = 'Settings';
+    loadSettingsView();
   } else {
     $('chatTitle').textContent = S.chatId ? $('chatTitle').textContent : 'New chat';
   }
 }
+
+async function loadSettingsView() {
+  const user = S.user || {};
+  $('setProfileName').textContent = user.name || 'User';
+  $('setProfileEmail').textContent = user.email || '—';
+  const avatar = $('setAvatar');
+  if (user.picture) {
+    avatar.innerHTML = `<img src="${escapeHtml(user.picture)}" alt="${escapeHtml(user.name || 'Profile')}">`;
+  } else {
+    avatar.textContent = (user.name || user.email || 'U').trim().charAt(0).toUpperCase();
+  }
+  const stPill = $('setAccountStatus');
+  const suspended = user.status === 'suspended';
+  stPill.textContent = suspended ? 'Suspended' : 'Active';
+  stPill.className = 'pill ' + (suspended ? 'bad' : 'good');
+
+  try {
+    const [meData, usageData, billingData] = [
+      await api('/api/auth/me'),
+      await api('/api/usage'),
+      await api('/api/billing/plans'),
+    ];
+    if (meData.user) {
+      S.user = meData.user;
+      $('setProfileName').textContent = meData.user.name || 'User';
+      $('setProfileEmail').textContent = meData.user.email || '—';
+      $('userName').textContent = meData.user.name || meData.user.email;
+    }
+    const planObj = (billingData.plans || []).find(p => p.slug === usageData.plan_slug);
+    $('setPlanName').textContent = planObj ? planObj.name : String(usageData.plan_slug || 'free').toUpperCase();
+
+    const payStatus = String(usageData.payment_status || 'free').toLowerCase();
+    const payPill = $('setPaymentStatus');
+    payPill.textContent = payStatus;
+    payPill.className = 'pill ' + (payStatus === 'paid' ? 'good' : (payStatus === 'pending' ? 'warn' : (payStatus === 'failed' || payStatus === 'expired' ? 'bad' : '')));
+
+    renderUsageBar(usageData.used_today, usageData.daily_limit, !!usageData.is_unlimited);
+    $('setDailyUsage').textContent = usageData.is_unlimited
+      ? `${usageData.used_today} used · ∞ Unlimited`
+      : `${usageData.used_today} / ${usageData.daily_limit} today (${usageData.remaining_today} left)`;
+
+    const exp = billingData.account && billingData.account.plan_expires_at;
+    if (exp) {
+      $('setExpiryRow').hidden = false;
+      $('setPlanExpiry').textContent = new Date(exp).toLocaleDateString();
+    } else {
+      $('setExpiryRow').hidden = true;
+    }
+    $('setOpenBillingBtn').hidden = !billingData.billing_enabled;
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+if ($('openSettingsBtn')) $('openSettingsBtn').onclick = () => switchView('settings');
+if ($('setOpenBillingBtn')) $('setOpenBillingBtn').onclick = () => switchView('billing');
+if ($('settingsLogoutBtn')) $('settingsLogoutBtn').onclick = () => logout(true);
 
 document.querySelectorAll('.feature-btn').forEach(btn => {
   btn.onclick = () => switchView(btn.dataset.view);
@@ -505,6 +586,14 @@ document.querySelectorAll('.feature-btn').forEach(btn => {
 document.querySelectorAll('[data-back-chat]').forEach(btn => {
   btn.onclick = () => switchView('chat');
 });
+
+function fmtMoney(amount, currency = 'INR') {
+  const cur = String(currency || 'INR').toUpperCase();
+  const sym = cur === 'INR' ? '₹' : (cur === 'USD' ? '$' : (cur === 'EUR' ? '€' : `${cur} `));
+  const num = Number(amount || 0);
+  const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2);
+  return `${sym}${formatted}`;
+}
 
 /* ---------- Billing & Plans ---------- */
 async function loadBilling() {
@@ -522,7 +611,7 @@ async function loadBilling() {
       right.className = 'muted small';
       right.textContent = acc.is_unlimited
         ? `Today's conversations: ${acc.used_today} · Unlimited access enabled`
-        : `Today's conversations: ${acc.used_today} / ${acc.daily_limit} (${acc.remaining_today} left)`;
+        : `Today's conversations: ${acc.used_today} / ${acc.daily_limit} (${acc.remaining_today} left) · Resets at 12:00 AM`;
       banner.append(left, right);
       renderUsageBar(acc.used_today, acc.daily_limit, !!acc.is_unlimited);
     }
@@ -533,7 +622,7 @@ async function loadBilling() {
       const isCurrent = acc && acc.plan_slug === p.slug;
       const card = document.createElement('div');
       card.className = 'plan-card' + (isCurrent ? ' current' : '');
-      const priceStr = Number(p.price) === 0 ? 'Free' : `${escapeHtml(p.currency)} ${p.price}`;
+      const priceStr = Number(p.price) === 0 ? 'Free' : fmtMoney(p.price, p.currency);
       const cycleStr = Number(p.price) === 0 ? '' : `<span> / ${escapeHtml(p.cycle)}</span>`;
       card.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem">
@@ -780,6 +869,14 @@ async function loadChats() {
   try {
     const { chats } = await api('/api/chats');
     const list = $('chatList'); list.innerHTML = '';
+    if (!chats.length) {
+      const emptyNote = document.createElement('div');
+      emptyNote.className = 'muted small';
+      emptyNote.style.padding = '.3rem .5rem';
+      emptyNote.textContent = 'No conversations yet.';
+      list.appendChild(emptyNote);
+      return;
+    }
     chats.forEach(c => {
       const row = document.createElement('div');
       row.className = 'chat-item' + (c.id === S.chatId && S.view === 'chat' ? ' active' : '');
@@ -802,7 +899,7 @@ async function openChat(id) {
     S.chatId = d.id; $('chatTitle').textContent = d.title;
     S.chatUserTurns = (d.messages || []).filter(m => m.role === 'user').length;
     $('messages').innerHTML = '';
-    d.messages.forEach(m => addMessage(m.role, m.content));
+    d.messages.forEach(m => addMessage(m.role, m.content, m.image_url || ''));
     syncComposerState();
     scrollDown(); loadChats();
   } catch (e) {
@@ -924,7 +1021,7 @@ function render(md) {
   return wrap;
 }
 
-function addMessage(role, text) {
+function addMessage(role, text, imageUrl = '') {
   emptyEl.hidden = true;
   if (emptyEl.parentNode === $('messages')) $('messages').removeChild(emptyEl);
   const m = document.createElement('article'); m.className = 'msg ' + role;
@@ -939,28 +1036,140 @@ function addMessage(role, text) {
     who.append(logo, 'PANDAOX');
   }
   const body = document.createElement('div'); body.className = 'body';
-  if (role === 'user') body.textContent = text;
-  else if (text) body.append(render(text));
+  if (imageUrl) {
+    const img = document.createElement('img');
+    img.src = imageUrl;
+    img.alt = role === 'user' ? 'Uploaded image' : 'Generated image';
+    img.className = 'msg-img';
+    body.append(img);
+  }
+  if (role === 'user') {
+    if (text) {
+      const span = document.createElement('div');
+      span.textContent = text;
+      body.append(span);
+    }
+  } else if (text) {
+    body.append(render(text));
+  }
+  if (role === 'assistant' && imageUrl) {
+    const dl = document.createElement('a');
+    dl.href = imageUrl;
+    dl.download = 'pandaox-image.png';
+    dl.className = 'img-download';
+    dl.textContent = 'Download image';
+    body.append(dl);
+  }
   m.append(who, body); $('messages').append(m); scrollDown(); return body;
 }
 function scrollDown() { const el = $('messages'); el.scrollTop = el.scrollHeight; }
 
+/* ---------- Image Upload Helper ---------- */
+function clearAttachedImage() {
+  S.pendingImage = null;
+  if ($('imageFile')) $('imageFile').value = '';
+  if ($('attachPreview')) $('attachPreview').hidden = true;
+}
+
+if ($('attachBtn')) $('attachBtn').onclick = () => $('imageFile').click();
+if ($('attachClear')) $('attachClear').onclick = clearAttachedImage;
+if ($('mode')) $('mode').onchange = syncComposerState;
+if ($('imageFile')) {
+  $('imageFile').onchange = e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp|gif)$/i.test(file.type)) {
+      toast('Please choose a JPG, PNG, WebP, or GIF image.', 'error');
+      clearAttachedImage();
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      toast('Please choose an image smaller than 4 MB.', 'error');
+      clearAttachedImage();
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      const rawB64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+      S.pendingImage = { mime_type: file.type, data: rawB64, data_url: dataUrl, name: file.name };
+      $('attachThumb').src = dataUrl;
+      $('attachName').textContent = file.name;
+      $('attachPreview').hidden = false;
+      $('input').focus();
+    };
+    reader.readAsDataURL(file);
+  };
+}
+
 /* ---------- Sending ---------- */
 async function send(text) {
+  const mode = $('mode').value;
+  const attached = S.pendingImage;
   text = (text || $('input').value).trim();
-  if (!text || S.busy) return;
+  if ((!text && !attached) || S.busy) return;
   if (S.limitLocked) {
     toast($('input').placeholder || 'Limit reached.', 'error');
     return;
   }
   if (S.view !== 'chat') switchView('chat');
   S.busy = true; $('send').disabled = true;
+  if ($('attachBtn')) $('attachBtn').disabled = true;
   $('input').value = ''; autosize();
-  addMessage('user', text);
+  clearAttachedImage();
+
+  if (mode === 'image' && !attached) {
+    addMessage('user', `Generate image: ${text}`);
+    const pending = addMessage('assistant', '');
+    pending.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>';
+    try {
+      const d = await api('/api/image', 'POST', { chat_id: S.chatId, prompt: text });
+      const firstTurn = !S.chatId;
+      S.chatId = d.chat_id;
+      S.chatUserTurns += 1;
+      pending.innerHTML = '';
+      if (d.image_url) {
+        const img = document.createElement('img');
+        img.src = d.image_url;
+        img.alt = text;
+        img.className = 'msg-img';
+        pending.append(img);
+      }
+      if (d.reply) pending.append(render(d.reply));
+      if (d.image_url) {
+        const dl = document.createElement('a');
+        dl.href = d.image_url;
+        dl.download = 'pandaox-image.png';
+        dl.className = 'img-download';
+        dl.textContent = 'Download image';
+        pending.append(dl);
+      }
+      if (d.title) $('chatTitle').textContent = d.title;
+      if (typeof d.used_today === 'number' && typeof d.daily_limit === 'number') {
+        renderUsageBar(d.used_today, d.daily_limit, !!d.is_unlimited);
+      }
+      if (firstTurn) loadChats();
+      scrollDown();
+    } catch (err) {
+      pending.textContent = err.message;
+      toast(err.message, 'error');
+    } finally {
+      S.busy = false;
+      syncComposerState();
+      if (!S.limitLocked) $('input').focus();
+    }
+    return;
+  }
+
+  const displayText = text || 'Analyze this image';
+  addMessage('user', displayText, attached ? attached.data_url : '');
   const pending = addMessage('assistant', '');
   pending.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>';
   try {
-    const d = await api('/api/chat', 'POST', { chat_id: S.chatId, message: text, mode: $('mode').value });
+    const payload = { chat_id: S.chatId, message: text, mode };
+    if (attached) payload.image = { mime_type: attached.mime_type, data: attached.data };
+    const d = await api('/api/chat', 'POST', payload);
     const firstTurn = !S.chatId;
     S.chatId = d.chat_id;
     S.chatUserTurns += 1;

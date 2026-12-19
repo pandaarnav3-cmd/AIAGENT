@@ -34,6 +34,9 @@ MONGO_URI = _env("MONGO_URI")
 MONGO_DB_NAME = _env("MONGO_DB_NAME", "trackora") or "trackora"
 GEMINI_API_KEY = _env("GEMINI_API_KEY")
 GEMINI_MODEL = _env("GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+GEMINI_IMAGE_API_KEY = _env("GEMINI_IMAGE_API_KEY")
+GEMINI_VISION_MODEL = _env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+GEMINI_IMAGE_MODEL = _env("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image") or "gemini-2.5-flash-image"
 GROQ_API_KEY = _env("GROQ_API_KEY")
 GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL = _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
@@ -67,7 +70,7 @@ if not MONGO_URI.startswith(("mongodb://", "mongodb+srv://")):
     )
 
 app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB limit
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB limit (supports image uploads)
 
 
 def _cors_allow_origin(origin: str):
@@ -318,30 +321,62 @@ def require_auth(fn):
     return wrapper
 
 
-def call_gemini(history: list, mode: str) -> str:
+ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+def _parse_image_payload(raw_img):
+    """Validate optional {mime_type, data} base64 image payload."""
+    if not raw_img or not isinstance(raw_img, dict):
+        return None, None
+    mime = (raw_img.get("mime_type") or "").strip().lower()
+    data = (raw_img.get("data") or "").strip()
+    if "," in data and data.startswith("data:"):
+        header, data = data.split(",", 1)
+        if not mime and ";" in header:
+            mime = header[5:].split(";", 1)[0].strip().lower()
+    if mime not in ALLOWED_IMAGE_MIMES:
+        return None, "Unsupported image type. Please upload a JPG, PNG, WebP, or GIF image."
+    if not data:
+        return None, "Image data is empty."
+    if len(data) > 6_000_000:
+        return None, "Image is too large. Please upload an image under 4 MB."
+    return {"mime_type": mime, "data": data}, None
+
+
+def call_gemini(history: list, mode: str, *, use_vision: bool = False) -> str:
     system_prompt = MODE_PROMPTS.get(mode, MODE_PROMPTS["auto"])
     contents = []
     for msg in history:
         role = "model" if msg.get("role") == "assistant" else "user"
+        parts = []
+        img = msg.get("image")
+        if img and isinstance(img, dict) and img.get("data") and img.get("mime_type"):
+            parts.append({"inlineData": {"mimeType": img["mime_type"], "data": img["data"]}})
         text = (msg.get("content") or "").strip()
-        if not text:
-            continue
-        contents.append({"role": role, "parts": [{"text": text}]})
+        if text:
+            parts.append({"text": text})
+        if parts:
+            contents.append({"role": role, "parts": parts})
+
+    api_key = (GEMINI_IMAGE_API_KEY or GEMINI_API_KEY) if use_vision else GEMINI_API_KEY
+    model = GEMINI_VISION_MODEL if use_vision else GEMINI_MODEL
+    if not api_key:
+        raise RuntimeError("No Gemini API key configured for this request.")
 
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {"temperature": 0.7},
     }
-    url = f"{GEMINI_BASE_URL}/{GEMINI_MODEL}:generateContent"
+    url = f"{GEMINI_BASE_URL}/{model}:generateContent"
     resp = requests.post(
         url,
         headers={
-            "x-goog-api-key": GEMINI_API_KEY,
+            "x-goog-api-key": api_key,
             "Content-Type": "application/json",
         },
         json=payload,
-        timeout=20,
+        timeout=30 if use_vision else 20,
     )
     if not resp.ok:
         try:
@@ -364,6 +399,60 @@ def call_gemini(history: list, mode: str) -> str:
     if not reply:
         raise RuntimeError("Gemini returned an empty response.")
     return reply
+
+
+def call_gemini_image(prompt: str):
+    """Generate an image using GEMINI_IMAGE_API_KEY (falls back across image models)."""
+    api_key = GEMINI_IMAGE_API_KEY or GEMINI_API_KEY
+    if not api_key:
+        raise RuntimeError("No GEMINI_IMAGE_API_KEY is configured.")
+
+    models = []
+    for candidate in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image"):
+        if candidate and candidate not in models:
+            models.append(candidate)
+
+    last_err = ""
+    quota_hit = False
+    for model in models:
+        resp = requests.post(
+            f"{GEMINI_BASE_URL}/{model}:generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+            },
+            timeout=45,
+        )
+        if resp.status_code == 429:
+            quota_hit = True
+            last_err = f"{model} returned HTTP 429 (quota limit reached / billing required on Free Tier)."
+            continue
+        if not resp.ok:
+            try:
+                msg = resp.json().get("error", {}).get("message", resp.text)
+            except ValueError:
+                msg = resp.text
+            last_err = f"{model}: {msg}"
+            continue
+
+        data = resp.json()
+        parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+        caption_parts = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
+        for p in parts:
+            inline = p.get("inlineData") or p.get("inline_data")
+            if inline and inline.get("data"):
+                mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                return f"data:{mime};base64,{inline['data']}", "\n".join(caption_parts).strip()
+        last_err = f"{model} did not return an image."
+
+    if quota_hit:
+        raise RuntimeError(
+            "Image generation quota is currently 0 on this Google AI Studio key (Free Tier). "
+            "Enable billing on the project in Google AI Studio to generate images. "
+            "Image upload & Q&A works right now using this same key!"
+        )
+    raise RuntimeError(f"Could not generate image: {last_err}")
 
 
 def call_groq(history: list, mode: str, model: str) -> str:
@@ -448,9 +537,13 @@ def health():
             "db_name": db.name,
             "primary_provider": f"Gemini ({GEMINI_MODEL})" if GEMINI_API_KEY else f"Groq ({GROQ_MODEL})",
             "gemini_configured": bool(GEMINI_API_KEY),
+            "image_key_configured": bool(GEMINI_IMAGE_API_KEY),
+            "vision_configured": bool(GEMINI_IMAGE_API_KEY or GEMINI_API_KEY),
             "groq_configured": bool(GROQ_API_KEY),
             "google_configured": bool(GOOGLE_CLIENT_ID),
             "model": GEMINI_MODEL,
+            "vision_model": GEMINI_VISION_MODEL,
+            "image_model": GEMINI_IMAGE_MODEL,
             "backup_models": groq_model_chain() if GROQ_API_KEY else [],
         }
     )
@@ -503,35 +596,71 @@ def google_auth():
 
     data = request.get_json(silent=True) or {}
     credential = (data.get("credential") or "").strip()
-    if not credential:
-        return jsonify({"error": "Missing Google credential token."}), 400
+    access_token = (data.get("access_token") or "").strip()
 
-    try:
-        resp = requests.get(
-            "https://oauth2.googleapis.com/tokeninfo",
-            params={"id_token": credential},
-            timeout=10,
-        )
-    except requests.RequestException as exc:
-        return jsonify({"error": f"Could not verify Google token: {exc}"}), 502
+    if not credential and not access_token:
+        return jsonify({"error": "Missing Google sign-in token."}), 400
 
-    if not resp.ok:
-        return jsonify({"error": "Invalid or expired Google sign-in token."}), 401
+    if access_token:
+        # Verify access_token belongs to our exact GOOGLE_CLIENT_ID and read verified profile.
+        try:
+            ti = requests.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"access_token": access_token},
+                timeout=10,
+            )
+            if not ti.ok:
+                return jsonify({"error": "Invalid or expired Google access token."}), 401
+            ti_info = ti.json()
+            if ti_info.get("aud") != GOOGLE_CLIENT_ID and ti_info.get("azp") != GOOGLE_CLIENT_ID:
+                return jsonify({"error": "Google token audience mismatch."}), 401
+            try:
+                expires_in = int(ti_info.get("expires_in", 0))
+            except (TypeError, ValueError):
+                expires_in = 0
+            if expires_in <= 0:
+                return jsonify({"error": "Google sign-in token has expired."}), 401
 
-    info = resp.json()
-    if info.get("aud") != GOOGLE_CLIENT_ID:
-        return jsonify({"error": "Google token audience mismatch."}), 401
-    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
-        return jsonify({"error": "Invalid Google token issuer."}), 401
-    if str(info.get("email_verified", "")).lower() != "true":
-        return jsonify({"error": "Your Google email address is not verified."}), 401
+            ui = requests.get(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=10,
+            )
+            if not ui.ok:
+                return jsonify({"error": "Could not load Google account profile."}), 401
+            info = ui.json()
+        except requests.RequestException as exc:
+            return jsonify({"error": f"Could not verify Google token: {exc}"}), 502
 
-    try:
-        exp = int(info.get("exp", 0))
-    except (TypeError, ValueError):
-        exp = 0
-    if exp <= int(utc_now().timestamp()):
-        return jsonify({"error": "Google sign-in token has expired."}), 401
+        if str(info.get("email_verified", "")).lower() != "true":
+            return jsonify({"error": "Your Google email address is not verified."}), 401
+    else:
+        try:
+            resp = requests.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": credential},
+                timeout=10,
+            )
+        except requests.RequestException as exc:
+            return jsonify({"error": f"Could not verify Google token: {exc}"}), 502
+
+        if not resp.ok:
+            return jsonify({"error": "Invalid or expired Google sign-in token."}), 401
+
+        info = resp.json()
+        if info.get("aud") != GOOGLE_CLIENT_ID:
+            return jsonify({"error": "Google token audience mismatch."}), 401
+        if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+            return jsonify({"error": "Invalid Google token issuer."}), 401
+        if str(info.get("email_verified", "")).lower() != "true":
+            return jsonify({"error": "Your Google email address is not verified."}), 401
+
+        try:
+            exp = int(info.get("exp", 0))
+        except (TypeError, ValueError):
+            exp = 0
+        if exp <= int(utc_now().timestamp()):
+            return jsonify({"error": "Google sign-in token has expired."}), 401
 
     email = (info.get("email") or "").strip().lower()
     google_sub = (info.get("sub") or "").strip()
@@ -723,10 +852,12 @@ def get_chat(chat_id):
     if not chat:
         return jsonify({"error": "Chat not found."}), 404
 
-    messages = [
-        {"role": m.get("role", "user"), "content": m.get("content", "")}
-        for m in chat.get("messages", [])
-    ]
+    messages = []
+    for m in chat.get("messages", []):
+        item = {"role": m.get("role", "user"), "content": m.get("content", "")}
+        if m.get("image_url"):
+            item["image_url"] = m["image_url"]
+        messages.append(item)
     return jsonify({"id": str(chat["_id"]), "title": chat.get("title", "Untitled"), "messages": messages})
 
 
@@ -753,8 +884,14 @@ def chat():
     if mode not in MODE_PROMPTS:
         mode = "auto"
 
-    if not message:
+    parsed_img, img_err = _parse_image_payload(data.get("image"))
+    if img_err:
+        return jsonify({"error": img_err}), 400
+
+    if not message and not parsed_img:
         return jsonify({"error": "Message cannot be empty."}), 400
+    if not message and parsed_img:
+        message = "Describe and explain this image clearly."
 
     # Check if admin granted this user Unlimited access
     unlimited = _feature_helpers["is_user_unlimited"](g.user)
@@ -805,17 +942,29 @@ def chat():
             )
 
     user_msg = {"role": "user", "content": message, "created_at": now}
+    if parsed_img:
+        user_msg["image"] = parsed_img
+        user_msg["image_url"] = f"data:{parsed_img['mime_type']};base64,{parsed_img['data']}"
     history.append(user_msg)
 
     try:
-        reply, provider = generate_reply(history, mode)
-    except RuntimeError as exc:
+        if parsed_img:
+            reply = call_gemini(history, mode, use_vision=True)
+            provider = f"Gemini Vision ({GEMINI_VISION_MODEL})"
+        else:
+            reply, provider = generate_reply(history, mode)
+    except (requests.RequestException, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 502
 
     reply = fix_youtube_links(reply, fallback_query=message)
 
     _feature_helpers["increment_today_usage"](g.user["_id"])
     users_col.update_one({"_id": g.user["_id"]}, {"$set": {"last_active_at": utc_now(), "is_online": True}})
+
+    # Avoid duplicating huge raw base64 twice in MongoDB; keep image_url for display.
+    user_msg_store = {"role": "user", "content": message, "created_at": now}
+    if parsed_img:
+        user_msg_store["image_url"] = f"data:{parsed_img['mime_type']};base64,{parsed_img['data']}"
 
     assistant_msg = {"role": "assistant", "content": reply, "created_at": utc_now()}
 
@@ -824,7 +973,7 @@ def chat():
         chats_col.update_one(
             {"_id": existing_chat["_id"], "user_id": g.user["_id"]},
             {
-                "$push": {"messages": {"$each": [user_msg, assistant_msg]}},
+                "$push": {"messages": {"$each": [user_msg_store, assistant_msg]}},
                 "$set": {"updated_at": assistant_msg["created_at"], "mode": mode},
             },
         )
@@ -835,7 +984,7 @@ def chat():
             "user_id": g.user["_id"],
             "title": title,
             "mode": mode,
-            "messages": [user_msg, assistant_msg],
+            "messages": [user_msg_store, assistant_msg],
             "created_at": now,
             "updated_at": assistant_msg["created_at"],
         }
@@ -847,6 +996,93 @@ def chat():
             "chat_id": chat_id_str,
             "title": title,
             "reply": reply,
+            "used_today": used_today + 1,
+            "daily_limit": daily_limit,
+            "is_unlimited": unlimited,
+        }
+    )
+
+
+@app.post("/api/image")
+@require_auth
+def generate_image():
+    """Generate an image using GEMINI_IMAGE_API_KEY and save it to chat history."""
+    data = request.get_json(silent=True) or {}
+    prompt = (data.get("prompt") or data.get("message") or "").strip()
+    raw_chat_id = data.get("chat_id")
+    if not prompt:
+        return jsonify({"error": "Please enter a description for the image you want to create."}), 400
+
+    unlimited = _feature_helpers["is_user_unlimited"](g.user)
+    daily_limit = -1 if unlimited else _feature_helpers["get_effective_daily_limit"](g.user)
+    used_today = _feature_helpers["get_today_usage"](g.user["_id"])
+    if not unlimited and daily_limit >= 0 and used_today >= daily_limit:
+        return (
+            jsonify(
+                {
+                    "error": f"You reached your daily limit of {daily_limit} conversation(s).",
+                    "limit_reached": True,
+                    "daily_limit": daily_limit,
+                    "used_today": used_today,
+                }
+            ),
+            429,
+        )
+
+    try:
+        image_url, caption = call_gemini_image(prompt)
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Could not reach image service: {exc}"}), 502
+    except RuntimeError as exc:
+        code = 429 if "quota" in str(exc).lower() else 502
+        return jsonify({"error": str(exc)}), code
+
+    now = utc_now()
+    user_msg_store = {"role": "user", "content": f"Generate image: {prompt}", "created_at": now}
+    assistant_msg = {
+        "role": "assistant",
+        "content": caption or "Here is your generated image.",
+        "image_url": image_url,
+        "created_at": utc_now(),
+    }
+
+    existing_chat = None
+    if raw_chat_id:
+        oid = parse_object_id(raw_chat_id)
+        if oid:
+            existing_chat = chats_col.find_one({"_id": oid, "user_id": g.user["_id"]})
+
+    if existing_chat:
+        title = existing_chat.get("title", "Untitled")
+        chats_col.update_one(
+            {"_id": existing_chat["_id"], "user_id": g.user["_id"]},
+            {
+                "$push": {"messages": {"$each": [user_msg_store, assistant_msg]}},
+                "$set": {"updated_at": assistant_msg["created_at"]},
+            },
+        )
+        chat_id_str = str(existing_chat["_id"])
+    else:
+        title = make_title(f"Image: {prompt}")
+        ins = chats_col.insert_one(
+            {
+                "user_id": g.user["_id"],
+                "title": title,
+                "mode": "image",
+                "messages": [user_msg_store, assistant_msg],
+                "created_at": now,
+                "updated_at": assistant_msg["created_at"],
+            }
+        )
+        chat_id_str = str(ins.inserted_id)
+
+    _feature_helpers["increment_today_usage"](g.user["_id"])
+    return jsonify(
+        {
+            "chat_id": chat_id_str,
+            "title": title,
+            "reply": assistant_msg["content"],
+            "image_url": image_url,
             "used_today": used_today + 1,
             "daily_limit": daily_limit,
             "is_unlimited": unlimited,

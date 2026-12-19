@@ -20,6 +20,12 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+      - key: GEMINI_IMAGE_API_KEY
+        sync: false
+      - key: GEMINI_VISION_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_IMAGE_MODEL
+        value: gemini-2.5-flash-image
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
@@ -31,7 +37,7 @@ services:
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: ADMIN_EMAIL
-        value: admin@pandaox.ai
+        value: panda
       - key: ADMIN_PASSWORD
         sync: false
       - key: CORS_ORIGINS
