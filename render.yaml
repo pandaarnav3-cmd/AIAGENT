@@ -30,5 +30,11 @@ services:
         value: qwen/qwen3.8-27b
       - key: GOOGLE_CLIENT_ID
         sync: false
+      - key: ADMIN_EMAIL
+        value: admin@pandaox.ai
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
       - key: JWT_SECRET
         generateValue: true

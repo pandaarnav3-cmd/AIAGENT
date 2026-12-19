@@ -5,6 +5,7 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from urllib.parse import quote_plus
 
 import certifi
 import jwt
@@ -16,6 +17,8 @@ from flask import Flask, g, jsonify, request, send_from_directory
 from pymongo import DESCENDING, MongoClient
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from werkzeug.security import check_password_hash, generate_password_hash
+
+from admin_features import create_feature_blueprint
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -36,6 +39,9 @@ GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL = _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
 GROQ_EXTRA_FALLBACK_MODEL = _env("GROQ_EXTRA_FALLBACK_MODEL", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b"
 GOOGLE_CLIENT_ID = _env("GOOGLE_CLIENT_ID")
+ADMIN_EMAIL = _env("ADMIN_EMAIL", "admin@pandaox.ai")
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD")
+CORS_ORIGINS = _env("CORS_ORIGINS", "*") or "*"
 JWT_SECRET = _env("JWT_SECRET")
 HOST = _env("HOST", "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1")
 PORT = int(_env("PORT", "5500") or "5500")
@@ -62,6 +68,36 @@ if not MONGO_URI.startswith(("mongodb://", "mongodb+srv://")):
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB limit
+
+
+def _cors_allow_origin(origin: str):
+    if not origin:
+        return None
+    if CORS_ORIGINS == "*":
+        return "*"
+    allowed = [o.strip().rstrip("/") for o in CORS_ORIGINS.split(",") if o.strip()]
+    if origin.rstrip("/") in allowed:
+        return origin
+    return None
+
+
+@app.before_request
+def _handle_cors_preflight():
+    if request.method == "OPTIONS" and request.path.startswith("/api/"):
+        return ("", 204)
+
+
+@app.after_request
+def _add_cors_headers(resp):
+    if request.path.startswith("/api/"):
+        allow = _cors_allow_origin(request.headers.get("Origin", ""))
+        if allow:
+            resp.headers["Access-Control-Allow-Origin"] = allow
+            resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            if allow != "*":
+                resp.headers["Vary"] = "Origin"
+    return resp
 
 # MongoDB setup (use dedicated pilot_* collections to avoid colliding with
 # existing Trackora collections such as `users` and `orders`).
@@ -93,6 +129,7 @@ def ensure_indexes():
         try:
             users_col.create_index("email", unique=True)
             chats_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
+            _feature_helpers["ensure_feature_indexes_and_seed"]()
             _indexes_ready = True
         except PyMongoError as exc:
             print(f"Warning: could not ensure MongoDB indexes: {exc}")
@@ -105,28 +142,93 @@ def _init_db_indexes():
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+LINK_RULE = (
+    " When sharing links, always use full https:// URLs in Markdown format [Label](https://...), "
+    "and only share real, well-known official URLs you are confident exist — never invent or guess deep page URLs. "
+    "For YouTube, NEVER guess or invent youtube.com/watch?v= or youtu.be/ video IDs; instead always share a working "
+    "YouTube search link using + instead of spaces, like [Topic Tutorials on YouTube](https://www.youtube.com/results?search_query=python+tutorial)."
+)
+
+YT_MD_RE = re.compile(
+    r"\[([^\]]+)\]\((https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?[^\s)]*v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s)]*)\)",
+    re.IGNORECASE,
+)
+YT_BARE_RE = re.compile(
+    r"(?<!\()(https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?[^\s)]*v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s)]*)",
+    re.IGNORECASE,
+)
+
+
+def _youtube_video_exists(video_id: str, cache: dict) -> bool:
+    if video_id in cache:
+        return cache[video_id]
+    try:
+        r = requests.get(
+            "https://www.youtube.com/oembed",
+            params={"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"},
+            timeout=3,
+        )
+        ok = r.status_code == 200
+    except requests.RequestException:
+        ok = False
+    cache[video_id] = ok
+    return ok
+
+
+def fix_youtube_links(text: str, fallback_query: str = "") -> str:
+    """Verify YouTube video URLs via oEmbed; replace broken/hallucinated IDs with live search links."""
+    if not text or ("youtube" not in text.lower() and "youtu.be" not in text.lower()):
+        return text
+
+    cache = {}
+    fallback = " ".join((fallback_query or "").split())[:80] or "tutorial"
+
+    def replace_md(m):
+        label, url, vid = m.group(1), m.group(2), m.group(3)
+        if _youtube_video_exists(vid, cache):
+            return m.group(0)
+        q = quote_plus(label.strip() or fallback)
+        return f"[{label}](https://www.youtube.com/results?search_query={q})"
+
+    fixed = YT_MD_RE.sub(replace_md, text)
+
+    def replace_bare(m):
+        url, vid = m.group(1), m.group(2)
+        if _youtube_video_exists(vid, cache):
+            return url
+        q = quote_plus(fallback)
+        return f"https://www.youtube.com/results?search_query={q}"
+
+    fixed = YT_BARE_RE.sub(replace_bare, fixed)
+    return fixed
+
 MODE_PROMPTS = {
     "auto": (
         "You are PANDAOX, a helpful, clear, and concise personal AI assistant. "
         "Adapt your tone and depth to the user's request and format responses cleanly with Markdown."
+        + LINK_RULE
     ),
     "code": (
         "You are PANDAOX in Code mode, an expert software engineer. "
         "Provide accurate, idiomatic, runnable code with brief explanations and highlight edge cases. "
         "Always use fenced code blocks with the language specified."
+        + LINK_RULE
     ),
     "study": (
         "You are PANDAOX in Study mode, a patient tutor. "
         "Explain concepts step by step from first principles using analogies, worked examples, "
         "and short check-in questions or summaries."
+        + LINK_RULE
     ),
     "project": (
         "You are PANDAOX in Project Ideas mode, a pragmatic product and engineering planner. "
         "Break ideas into clear milestones, core features, tech stack suggestions, risks, and quick wins."
+        + LINK_RULE
     ),
     "write": (
         "You are PANDAOX in Writing mode, a sharp editor and writer. "
         "Produce clear, natural, well-structured prose tailored to the user's audience and tone."
+        + LINK_RULE
     ),
 }
 
@@ -146,10 +248,11 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def make_token(user_id: str, email: str) -> str:
+def make_token(user_id: str, email: str, token_version: int = 0) -> str:
     payload = {
         "sub": user_id,
         "email": email,
+        "tv": int(token_version),
         "iat": utc_now(),
         "exp": utc_now() + timedelta(days=7),
     }
@@ -162,6 +265,10 @@ def serialize_user(doc: dict) -> dict:
         "name": doc.get("name", ""),
         "email": doc.get("email", ""),
         "picture": doc.get("picture", ""),
+        "plan_slug": doc.get("plan_slug", "free"),
+        "payment_status": doc.get("payment_status", "free"),
+        "is_unlimited": bool(doc.get("is_unlimited", False)),
+        "status": doc.get("status", "active"),
     }
 
 
@@ -200,6 +307,10 @@ def require_auth(fn):
         user = users_col.find_one({"_id": uid})
         if not user:
             return jsonify({"error": "Account not found."}), 401
+        if int(payload.get("tv", 0)) != int(user.get("token_version", 0)):
+            return jsonify({"error": "You have been logged out. Please sign in again."}), 401
+        if user.get("status") == "suspended":
+            return jsonify({"error": "Your account has been suspended by the administrator."}), 403
 
         g.user = user
         return fn(*args, **kwargs)
@@ -322,6 +433,7 @@ def generate_reply(history: list, mode: str):
 
 
 # ---------- Health ----------
+@app.get("/health")
 @app.get("/api/health")
 def health():
     try:
@@ -431,17 +543,19 @@ def google_auth():
 
     user = users_col.find_one({"email": email})
     status_code = 200
+    now = utc_now()
     if user:
-        updates = {}
+        if user.get("status") == "suspended":
+            return jsonify({"error": "Your account has been suspended by the administrator."}), 403
+        updates = {"is_online": True, "last_login_at": now, "last_active_at": now}
         if not user.get("google_sub"):
             updates["google_sub"] = google_sub
         if picture and user.get("picture") != picture:
             updates["picture"] = picture
         if name and not user.get("name"):
             updates["name"] = name
-        if updates:
-            users_col.update_one({"_id": user["_id"]}, {"$set": updates})
-            user.update(updates)
+        users_col.update_one({"_id": user["_id"]}, {"$set": updates})
+        user.update(updates)
     else:
         user_doc = {
             "name": name,
@@ -449,7 +563,15 @@ def google_auth():
             "google_sub": google_sub,
             "picture": picture,
             "auth_provider": "google",
-            "created_at": utc_now(),
+            "token_version": 0,
+            "is_online": True,
+            "status": "active",
+            "plan_slug": "free",
+            "payment_status": "free",
+            "daily_limit_override": None,
+            "last_login_at": now,
+            "last_active_at": now,
+            "created_at": now,
         }
         try:
             result = users_col.insert_one(user_doc)
@@ -463,8 +585,10 @@ def google_auth():
         except PyMongoError as exc:
             return jsonify({"error": f"Database error: {exc}"}), 500
 
-    token = make_token(str(user["_id"]), user["email"])
+    token = make_token(str(user["_id"]), user["email"], user.get("token_version", 0))
     return jsonify({"token": token, "user": serialize_user(user)}), status_code
+
+
 @app.post("/api/auth/register")
 def register():
     data = request.get_json(silent=True) or {}
@@ -479,11 +603,27 @@ def register():
     if len(password) < 8:
         return jsonify({"error": "Password must be at least 8 characters."}), 400
 
+    existing = users_col.find_one({"email": email}, {"google_sub": 1, "password_hash": 1})
+    if existing:
+        if existing.get("google_sub") and not existing.get("password_hash"):
+            return jsonify({"error": "This email is already registered with Google Sign-In (no password required). Please click Continue with Google."}), 409
+        return jsonify({"error": "This email is already registered. Each email can only be registered once."}), 409
+
+    now = utc_now()
     user_doc = {
         "name": name,
         "email": email,
         "password_hash": generate_password_hash(password, method="pbkdf2:sha256:600000"),
-        "created_at": utc_now(),
+        "token_version": 0,
+        "is_online": True,
+        "is_unlimited": False,
+        "status": "active",
+        "plan_slug": "free",
+        "payment_status": "free",
+        "daily_limit_override": None,
+        "last_login_at": now,
+        "last_active_at": now,
+        "created_at": now,
     }
     try:
         result = users_col.insert_one(user_doc)
@@ -493,7 +633,7 @@ def register():
         return jsonify({"error": f"Database error: {exc}"}), 500
 
     user_doc["_id"] = result.inserted_id
-    token = make_token(str(result.inserted_id), email)
+    token = make_token(str(result.inserted_id), email, 0)
     return jsonify({"token": token, "user": serialize_user(user_doc)}), 201
 
 
@@ -511,9 +651,47 @@ def login():
         return jsonify({"error": "This account uses Google Sign-In. Please click Continue with Google."}), 401
     if not user or not check_password_hash(user.get("password_hash", ""), password):
         return jsonify({"error": "Invalid email or password."}), 401
+    if user.get("status") == "suspended":
+        return jsonify({"error": "Your account has been suspended by the administrator."}), 403
 
-    token = make_token(str(user["_id"]), user["email"])
+    now = utc_now()
+    users_col.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"is_online": True, "last_login_at": now, "last_active_at": now}},
+    )
+    user["is_online"] = True
+    token = make_token(str(user["_id"]), user["email"], user.get("token_version", 0))
     return jsonify({"token": token, "user": serialize_user(user)})
+
+
+@app.post("/api/auth/logout")
+@require_auth
+def logout_user():
+    """Revoke all active session tokens for this user in MongoDB."""
+    now = utc_now()
+    users_col.update_one(
+        {"_id": g.user["_id"]},
+        {
+            "$inc": {"token_version": 1},
+            "$set": {"is_online": False, "last_logout_at": now},
+        },
+    )
+    return jsonify({"ok": True, "message": "You have been logged out across all sessions."})
+
+
+@app.delete("/api/auth/account")
+@require_auth
+def delete_own_account():
+    """Permanently delete the signed-in user and all of their data."""
+    data = request.get_json(silent=True) or {}
+    confirmation = (data.get("confirmation") or "").strip().upper()
+    if confirmation != "DELETE":
+        return jsonify({"error": "Type DELETE to permanently delete your account."}), 400
+
+    deleted = _feature_helpers["delete_user_data"](g.user["_id"])
+    if not deleted:
+        return jsonify({"error": "Account not found."}), 404
+    return jsonify({"ok": True, "message": "Your account and all saved data have been permanently deleted."})
 
 
 @app.get("/api/auth/me")
@@ -578,6 +756,27 @@ def chat():
     if not message:
         return jsonify({"error": "Message cannot be empty."}), 400
 
+    # Check if admin granted this user Unlimited access
+    unlimited = _feature_helpers["is_user_unlimited"](g.user)
+    daily_limit = -1 if unlimited else _feature_helpers["get_effective_daily_limit"](g.user)
+    used_today = _feature_helpers["get_today_usage"](g.user["_id"])
+
+    if not unlimited and daily_limit >= 0 and used_today >= daily_limit:
+        return (
+            jsonify(
+                {
+                    "error": (
+                        f"You reached your daily limit of {daily_limit} conversation(s). "
+                        "Open Billing to view upgrade plans or ask the admin for Unlimited access."
+                    ),
+                    "limit_reached": True,
+                    "daily_limit": daily_limit,
+                    "used_today": used_today,
+                }
+            ),
+            429,
+        )
+
     now = utc_now()
     existing_chat = None
     history = []
@@ -591,6 +790,20 @@ def chat():
             return jsonify({"error": "Chat not found."}), 404
         history = list(existing_chat.get("messages", []))
 
+        # Standard (non-unlimited) users can ask up to 2 questions per conversation.
+        user_turns = sum(1 for m in history if m.get("role") == "user")
+        if not unlimited and user_turns >= 2:
+            return (
+                jsonify(
+                    {
+                        "error": "New chat limit reached (2 questions per chat). Start a new chat to continue, or ask the admin for Unlimited access.",
+                        "chat_limit_reached": True,
+                        "limit_reached": True,
+                    }
+                ),
+                429,
+            )
+
     user_msg = {"role": "user", "content": message, "created_at": now}
     history.append(user_msg)
 
@@ -598,6 +811,11 @@ def chat():
         reply, provider = generate_reply(history, mode)
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
+
+    reply = fix_youtube_links(reply, fallback_query=message)
+
+    _feature_helpers["increment_today_usage"](g.user["_id"])
+    users_col.update_one({"_id": g.user["_id"]}, {"$set": {"last_active_at": utc_now(), "is_online": True}})
 
     assistant_msg = {"role": "assistant", "content": reply, "created_at": utc_now()}
 
@@ -629,9 +847,26 @@ def chat():
             "chat_id": chat_id_str,
             "title": title,
             "reply": reply,
-            "provider": provider,
+            "used_today": used_today + 1,
+            "daily_limit": daily_limit,
+            "is_unlimited": unlimited,
         }
     )
+
+
+# Register Admin, Billing, Resume Builder & Smart Career Path Knowledge Advisor blueprint
+_features_bp, _feature_helpers = create_feature_blueprint(
+    db=db,
+    users_col=users_col,
+    chats_col=chats_col,
+    require_auth=require_auth,
+    generate_reply=generate_reply,
+    parse_object_id=parse_object_id,
+    jwt_secret=JWT_SECRET,
+    admin_email=ADMIN_EMAIL,
+    admin_password=ADMIN_PASSWORD,
+)
+app.register_blueprint(_features_bp)
 
 
 # ---------- Static frontend ----------

@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-<link rel="stylesheet" href="css/style.css?v=3">
+<link rel="stylesheet" href="css/style.css?v=8">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -63,6 +63,12 @@
   </main>
 </div>
 
+<!-- Post-login full-page intro -->
+<div id="splash" class="splash" hidden aria-label="PANDAOX loading animation">
+  <video id="splashVideo" class="splash-video" src="assets/pandaox-intro.mp4" playsinline muted preload="auto"></video>
+  <button type="button" id="splashSkip" class="splash-skip" aria-label="Skip intro">Skip</button>
+</div>
+
 <!-- App -->
 <div id="app" class="app" hidden>
   <aside id="sidebar" class="sidebar">
@@ -71,11 +77,21 @@
       <span class="brand-name">PANDAOX</span>
     </div>
     <button class="btn primary block" id="newChat">+ New chat</button>
+    <div id="featureNav" class="feature-nav" aria-label="Tools">
+      <button type="button" class="feature-btn" id="navCareer" data-view="career">Career &amp; Skill Advisor</button>
+      <button type="button" class="feature-btn" id="navResume" data-view="resume">Create Your Resume</button>
+      <button type="button" class="feature-btn" id="navBilling" data-view="billing">Billing &amp; Usage</button>
+    </div>
     <nav id="chatList" class="chat-list" aria-label="Chat history"></nav>
+    <div id="usageBox" class="usage-box" hidden>
+      <div class="usage-row"><span>Daily usage</span><span id="usageLabel">0 / 20</span></div>
+      <div class="usage-bar"><div id="usageFill" class="usage-fill"></div></div>
+    </div>
     <div class="user-row">
       <span id="userName" class="user-name"></span>
       <button class="link" id="logout">Log out</button>
     </div>
+    <button type="button" class="delete-acct-btn" id="deleteAccountBtn">Delete account</button>
   </aside>
   <div id="scrim" class="scrim"></div>
 
@@ -105,19 +121,134 @@
       </div>
     </section>
 
-    <footer class="composer">
+    <footer class="composer" id="chatComposer">
       <div class="box">
         <textarea id="input" rows="1" placeholder="Message PANDAOX…" aria-label="Message"></textarea>
         <button id="send" class="send" aria-label="Send">Send</button>
       </div>
       <p class="muted small" id="provider">Enter to send · Shift+Enter for a new line</p>
     </footer>
+
+    <!-- Billing & Usage Panel -->
+    <section id="panelBilling" class="tool-panel" hidden>
+      <div class="tool-inner">
+        <div class="tool-header">
+          <div>
+            <h2>Billing &amp; Plans</h2>
+            <p class="muted" id="billingNotice">Choose a plan that fits your daily learning and building goals.</p>
+          </div>
+          <button type="button" class="btn" data-back-chat>Back to chat</button>
+        </div>
+        <div id="billingAccount" class="account-banner"></div>
+        <div id="billingPlans" class="plan-grid"></div>
+      </div>
+    </section>
+
+    <!-- Create Your Resume Panel -->
+    <section id="panelResume" class="tool-panel" hidden>
+      <div class="tool-inner">
+        <div class="tool-header">
+          <div>
+            <h2>Create Your Resume</h2>
+            <p class="muted">Generate a polished, ATS-friendly resume powered by PANDAOX AI.</p>
+          </div>
+          <button type="button" class="btn" data-back-chat>Back to chat</button>
+        </div>
+        <div class="tool-grid-2">
+          <form id="resumeForm" class="card-panel">
+            <div class="field-row-2">
+              <label>Full Name<input id="rName" type="text" placeholder="Alex Sharma" required></label>
+              <label>Target Role<input id="rRole" type="text" placeholder="Full-Stack Developer" required></label>
+            </div>
+            <div class="field-row-2">
+              <label>Email<input id="rEmail" type="email" placeholder="alex@example.com"></label>
+              <label>Phone<input id="rPhone" type="text" placeholder="+91 98765 43210"></label>
+            </div>
+            <label>Location<input id="rLocation" type="text" placeholder="Bengaluru, India"></label>
+            <label>Summary / Career Goal<textarea id="rSummary" rows="2" placeholder="Motivated CS student focused on web apps and AI..."></textarea></label>
+            <label>Skills (comma-separated)<textarea id="rSkills" rows="2" placeholder="Python, Flask, JavaScript, React, MongoDB, Git"></textarea></label>
+            <label>Experience<textarea id="rExp" rows="3" placeholder="Intern / Freelance / Club roles with impact..."></textarea></label>
+            <label>Projects<textarea id="rProjects" rows="3" placeholder="Project name — stack — what you built & results..."></textarea></label>
+            <label>Education<textarea id="rEdu" rows="2" placeholder="B.Tech in Computer Science, 2023–2027"></textarea></label>
+            <button type="submit" class="btn primary block" id="rGenerateBtn">Generate Resume with AI</button>
+          </form>
+          <div class="card-panel resume-output-card">
+            <div class="panel-bar">
+              <h3>Preview</h3>
+              <div class="bar-actions">
+                <button type="button" class="btn" id="rCopyBtn" disabled>Copy</button>
+                <button type="button" class="btn" id="rPrintBtn" disabled>Print / PDF</button>
+              </div>
+            </div>
+            <div id="resumePreview" class="resume-preview muted">Fill in your details and click <strong>Generate Resume with AI</strong>.</div>
+            <div class="saved-block">
+              <h4>Saved Resumes</h4>
+              <div id="resumeList" class="saved-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Smart Career Path Knowledge Advisor Panel -->
+    <section id="panelCareer" class="tool-panel" hidden>
+      <div class="tool-inner">
+        <div class="tool-header">
+          <div>
+            <h2>Smart Career Path Knowledge Advisor</h2>
+            <p class="muted">Identify the exact skills required for a role, spot gaps in your learning background, and build a clear roadmap.</p>
+          </div>
+          <button type="button" class="btn" data-back-chat>Back to chat</button>
+        </div>
+        <div class="card-panel">
+          <div class="field-row-2">
+            <label>Select a Career Role
+              <select id="cRoleSelect">
+                <option value="">Loading roles…</option>
+              </select>
+            </label>
+            <label>Or Enter a Custom Role
+              <input id="cCustomRole" type="text" placeholder="e.g. Product Designer, Embedded Engineer">
+            </label>
+          </div>
+          <div id="cRoleDesc" class="muted small"></div>
+          <div id="cSkillPickerWrap" class="skill-picker-wrap" hidden>
+            <span class="label-title">Tap the skills you already know:</span>
+            <div id="cSkillPicker" class="skill-chips"></div>
+          </div>
+          <label>Additional Skills You Have (comma-separated)
+            <input id="cExtraSkills" type="text" placeholder="HTML, Python, Git, SQL…">
+          </label>
+          <div class="btn-row">
+            <button type="button" class="btn primary" id="cAnalyzeBtn">Analyze Skill Gaps</button>
+            <button type="button" class="btn" id="cAiPlanBtn">Generate AI Learning Roadmap</button>
+          </div>
+        </div>
+        <div id="cResult" class="career-result" hidden></div>
+      </div>
+    </section>
   </main>
 </div>
+
+<!-- Custom In-App Modal (replaces browser alert/confirm) -->
+<div id="modalOverlay" class="modal-overlay" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h3 id="modalTitle">Confirm</h3>
+    <p id="modalMessage" class="muted"></p>
+    <input id="modalInput" class="modal-input" type="text" autocomplete="off" hidden>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="modalCancel">Cancel</button>
+      <button type="button" class="btn primary" id="modalConfirm">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Notifications -->
+<div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-<script src="js/app.js?v=4"></script>
+<script src="js/app.js?v=11"></script>
 </body>
 </html>
