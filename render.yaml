@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: pilot-ai-assistant
+    name: pandaox-ai-assistant
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
@@ -28,5 +28,7 @@ services:
         value: openai/gpt-oss-20b
       - key: GROQ_EXTRA_FALLBACK_MODEL
         value: qwen/qwen3.8-27b
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: JWT_SECRET
         generateValue: true

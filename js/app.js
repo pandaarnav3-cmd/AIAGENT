@@ -1,5 +1,8 @@
-/* Pilot frontend. Talks to the Flask API at API_BASE.
+/* PANDAOX frontend. Talks to the Flask API at API_BASE.
  * Expected endpoints (JSON, Bearer-token auth):
+ *  GET  /api/config                              -> {google_client_id,google_enabled}
+ *  POST /api/auth/check-email {email}            -> {exists,has_password,has_google}
+ *  POST /api/auth/google {credential}            -> {token,user}
  *  POST /api/auth/register {name,email,password} -> {token,user:{name,email}}
  *  POST /api/auth/login    {email,password}      -> {token,user}
  *  GET  /api/auth/me                             -> {user}
@@ -11,7 +14,15 @@
 const API_BASE = ''; // same origin when Flask serves this folder
 const $ = id => document.getElementById(id);
 const emptyEl = $('empty');
-const S = { token: localStorage.getItem('pilot_token'), chatId: null, busy: false, signup: false };
+const S = {
+  token: localStorage.getItem('pilot_token'),
+  chatId: null,
+  busy: false,
+  authStep: 'email', // 'email' | 'login' | 'signup'
+  authEmail: '',
+  googleClientId: '',
+  googleReady: false,
+};
 
 async function api(path, method = 'GET', body) {
   const res = await fetch(API_BASE + path, {
@@ -26,34 +37,186 @@ async function api(path, method = 'GET', body) {
 }
 
 /* ---------- Auth ---------- */
-function showAuth() { $('app').hidden = true; $('auth').hidden = false; }
+function setAuthStep(step, email = '') {
+  S.authStep = step;
+  if (email) {
+    S.authEmail = email;
+    $('aEmail').value = email;
+  }
+  $('authErr').textContent = '';
+
+  const isEmail = step === 'email';
+  const isLogin = step === 'login';
+  const isSignup = step === 'signup';
+
+  $('googleBlock').hidden = !isEmail;
+  $('authDivider').hidden = !isEmail;
+  $('emailChip').hidden = isEmail;
+  $('aEmail').hidden = !isEmail;
+  $('aName').hidden = !isSignup;
+  $('aPass').hidden = isEmail;
+  $('aPass').value = '';
+  $('aPass').autocomplete = isSignup ? 'new-password' : 'current-password';
+  $('aPass').placeholder = isSignup ? 'Create a password (min 8 characters)' : 'Password';
+
+  if (isEmail) {
+    $('authTitle').textContent = 'Log in or sign up';
+    $('authSub').hidden = true;
+    $('authBtn').textContent = 'Continue';
+    $('authSwitch').textContent = 'Create an account';
+    $('aEmail').focus();
+  } else if (isLogin) {
+    $('authTitle').textContent = 'Enter your password';
+    $('authSub').textContent = 'Sign in to continue your PANDAOX conversations.';
+    $('authSub').hidden = false;
+    $('emailChipText').textContent = S.authEmail;
+    $('authBtn').textContent = 'Sign in';
+    $('authSwitch').textContent = 'Create a new account instead';
+    $('aPass').focus();
+  } else {
+    $('authTitle').textContent = 'Create your account';
+    $('authSub').textContent = 'Save your chats and access them anywhere.';
+    $('authSub').hidden = false;
+    $('emailChipText').textContent = S.authEmail;
+    $('authBtn').textContent = 'Create account';
+    $('authSwitch').textContent = 'Already have an account? Sign in';
+    (S.authEmail ? $('aName') : $('aEmail')).focus();
+    if (!S.authEmail) {
+      $('emailChip').hidden = true;
+      $('aEmail').hidden = false;
+    }
+  }
+}
+
+function showAuth() {
+  $('app').hidden = true;
+  $('auth').hidden = false;
+  setAuthStep('email');
+}
 function showApp(user) {
-  $('auth').hidden = true; $('app').hidden = false;
+  $('auth').hidden = true;
+  $('app').hidden = false;
   $('userName').textContent = user.name || user.email;
   loadChats(); newChat();
 }
-function logout() { localStorage.removeItem('pilot_token'); S.token = null; showAuth(); }
-
-function setSignup(on) {
-  S.signup = on;
-  $('aName').hidden = !on; $('aName').required = on;
-  $('authBtn').textContent = on ? 'Create account' : 'Sign in';
-  $('authSwitch').textContent = on ? 'I already have an account' : 'Create an account';
-  $('authSub').textContent = on ? 'Create an account to save your chats.' : 'Sign in to continue your conversations.';
-  $('aPass').autocomplete = on ? 'new-password' : 'current-password';
-  $('authErr').textContent = '';
+function logout() {
+  localStorage.removeItem('pilot_token');
+  S.token = null;
+  S.authEmail = '';
+  $('aEmail').value = '';
+  $('aName').value = '';
+  $('aPass').value = '';
+  showAuth();
 }
-$('authSwitch').onclick = () => setSignup(!S.signup);
-$('authForm').onsubmit = async e => {
-  e.preventDefault(); $('authErr').textContent = ''; $('authBtn').disabled = true;
+
+function finishAuth(data) {
+  S.token = data.token;
+  localStorage.setItem('pilot_token', data.token);
+  $('aPass').value = '';
+  showApp(data.user);
+}
+
+async function handleGoogleCredential(response) {
+  $('authErr').textContent = '';
   try {
-    const payload = { email: $('aEmail').value.trim(), password: $('aPass').value };
-    if (S.signup) payload.name = $('aName').value.trim();
-    const d = await api(S.signup ? '/api/auth/register' : '/api/auth/login', 'POST', payload);
-    S.token = d.token; localStorage.setItem('pilot_token', d.token);
-    $('aPass').value = ''; showApp(d.user);
-  } catch (err) { $('authErr').textContent = err.message; }
-  $('authBtn').disabled = false;
+    const d = await api('/api/auth/google', 'POST', { credential: response.credential });
+    finishAuth(d);
+  } catch (err) {
+    $('authErr').textContent = err.message;
+  }
+}
+
+function mountGoogleButton(attempt = 0) {
+  if (!S.googleClientId || S.googleReady) return;
+  const gsi = window.google && window.google.accounts && window.google.accounts.id;
+  if (!gsi) {
+    if (attempt < 20) setTimeout(() => mountGoogleButton(attempt + 1), 250);
+    return;
+  }
+  gsi.initialize({
+    client_id: S.googleClientId,
+    callback: handleGoogleCredential,
+    auto_select: false,
+  });
+  const slot = $('googleRenderSlot');
+  slot.innerHTML = '';
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  gsi.renderButton(slot, {
+    theme: dark ? 'filled_black' : 'outline',
+    size: 'large',
+    shape: 'pill',
+    text: 'continue_with',
+    width: Math.min(360, slot.parentElement.clientWidth || 360),
+    logo_alignment: 'center',
+  });
+  slot.hidden = false;
+  $('googleFallbackBtn').hidden = true;
+  S.googleReady = true;
+}
+
+async function initAuthConfig() {
+  try {
+    const cfg = await api('/api/config');
+    if (cfg.google_enabled && cfg.google_client_id) {
+      S.googleClientId = cfg.google_client_id;
+      mountGoogleButton();
+    }
+  } catch {
+    // Keep fallback button visible if config request fails
+  }
+}
+
+$('googleFallbackBtn').onclick = () => {
+  $('authErr').textContent = S.googleClientId
+    ? 'Google Sign-In is still loading. Please try again in a moment.'
+    : 'Google Sign-In is ready — add GOOGLE_CLIENT_ID to .env (and Render Environment Variables) to enable it.';
+};
+
+$('emailEditBtn').onclick = () => setAuthStep('email', S.authEmail);
+$('authSwitch').onclick = () => {
+  const email = $('aEmail').value.trim() || S.authEmail;
+  if (S.authStep === 'signup') setAuthStep('email', email);
+  else setAuthStep('signup', email);
+};
+
+$('authForm').onsubmit = async e => {
+  e.preventDefault();
+  $('authErr').textContent = '';
+  const btn = $('authBtn');
+  btn.disabled = true;
+  try {
+    if (S.authStep === 'email') {
+      const email = $('aEmail').value.trim().toLowerCase();
+      if (!email || !email.includes('@')) throw new Error('Please enter a valid email address.');
+      const res = await api('/api/auth/check-email', 'POST', { email });
+      if (res.exists && res.has_password) {
+        setAuthStep('login', email);
+      } else if (res.exists && res.has_google && !res.has_password) {
+        $('authErr').textContent = 'This account uses Google Sign-In. Click Continue with Google above.';
+      } else {
+        setAuthStep('signup', email);
+      }
+    } else if (S.authStep === 'login') {
+      const email = (S.authEmail || $('aEmail').value).trim().toLowerCase();
+      const password = $('aPass').value;
+      if (!password) throw new Error('Please enter your password.');
+      const d = await api('/api/auth/login', 'POST', { email, password });
+      finishAuth(d);
+    } else {
+      const email = ($('aEmail').hidden ? S.authEmail : $('aEmail').value).trim().toLowerCase();
+      const name = $('aName').value.trim();
+      const password = $('aPass').value;
+      if (!email || !email.includes('@')) throw new Error('Please enter a valid email address.');
+      if (!name) throw new Error('Please enter your name.');
+      if (password.length < 8) throw new Error('Password must be at least 8 characters.');
+      const d = await api('/api/auth/register', 'POST', { name, email, password });
+      finishAuth(d);
+    }
+  } catch (err) {
+    $('authErr').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
 };
 $('logout').onclick = logout;
 
@@ -116,7 +279,16 @@ function addMessage(role, text) {
   emptyEl.hidden = true;
   if (emptyEl.parentNode === $('messages')) $('messages').removeChild(emptyEl);
   const m = document.createElement('article'); m.className = 'msg ' + role;
-  const who = document.createElement('div'); who.className = 'who'; who.textContent = role === 'user' ? 'You' : 'Pilot';
+  const who = document.createElement('div'); who.className = 'who';
+  if (role === 'user') {
+    who.textContent = 'You';
+  } else {
+    const logo = document.createElement('img');
+    logo.src = 'assets/pandaox-logo.jpg';
+    logo.alt = 'PANDAOX';
+    logo.className = 'who-logo';
+    who.append(logo, 'PANDAOX');
+  }
   const body = document.createElement('div'); body.className = 'body';
   if (role === 'user') body.textContent = text;
   else if (text) body.append(render(text));
@@ -162,6 +334,7 @@ $('scrim').onclick = closeSidebar;
 
 /* ---------- Boot ---------- */
 (async () => {
+  initAuthConfig();
   if (!S.token) return showAuth();
   try { const d = await api('/api/auth/me'); showApp(d.user); } catch { showAuth(); }
 })();

@@ -1,4 +1,4 @@
-"""Pilot – Personal AI Assistant Flask backend with MongoDB Atlas and Gemini."""
+"""PANDAOX – Personal AI Assistant Flask backend with MongoDB Atlas, Gemini, and Groq."""
 
 import os
 import re
@@ -35,6 +35,7 @@ GROQ_API_KEY = _env("GROQ_API_KEY")
 GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL = _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
 GROQ_EXTRA_FALLBACK_MODEL = _env("GROQ_EXTRA_FALLBACK_MODEL", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b"
+GOOGLE_CLIENT_ID = _env("GOOGLE_CLIENT_ID")
 JWT_SECRET = _env("JWT_SECRET")
 HOST = _env("HOST", "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1")
 PORT = int(_env("PORT", "5500") or "5500")
@@ -106,25 +107,25 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 MODE_PROMPTS = {
     "auto": (
-        "You are Pilot, a helpful, clear, and concise personal AI assistant. "
+        "You are PANDAOX, a helpful, clear, and concise personal AI assistant. "
         "Adapt your tone and depth to the user's request and format responses cleanly with Markdown."
     ),
     "code": (
-        "You are Pilot in Code mode, an expert software engineer. "
+        "You are PANDAOX in Code mode, an expert software engineer. "
         "Provide accurate, idiomatic, runnable code with brief explanations and highlight edge cases. "
         "Always use fenced code blocks with the language specified."
     ),
     "study": (
-        "You are Pilot in Study mode, a patient tutor. "
+        "You are PANDAOX in Study mode, a patient tutor. "
         "Explain concepts step by step from first principles using analogies, worked examples, "
         "and short check-in questions or summaries."
     ),
     "project": (
-        "You are Pilot in Project Ideas mode, a pragmatic product and engineering planner. "
+        "You are PANDAOX in Project Ideas mode, a pragmatic product and engineering planner. "
         "Break ideas into clear milestones, core features, tech stack suggestions, risks, and quick wins."
     ),
     "write": (
-        "You are Pilot in Writing mode, a sharp editor and writer. "
+        "You are PANDAOX in Writing mode, a sharp editor and writer. "
         "Produce clear, natural, well-structured prose tailored to the user's audience and tone."
     ),
 }
@@ -160,6 +161,7 @@ def serialize_user(doc: dict) -> dict:
         "id": str(doc["_id"]),
         "name": doc.get("name", ""),
         "email": doc.get("email", ""),
+        "picture": doc.get("picture", ""),
     }
 
 
@@ -335,13 +337,134 @@ def health():
             "primary_provider": f"Gemini ({GEMINI_MODEL})" if GEMINI_API_KEY else f"Groq ({GROQ_MODEL})",
             "gemini_configured": bool(GEMINI_API_KEY),
             "groq_configured": bool(GROQ_API_KEY),
+            "google_configured": bool(GOOGLE_CLIENT_ID),
             "model": GEMINI_MODEL,
             "backup_models": groq_model_chain() if GROQ_API_KEY else [],
         }
     )
 
 
+@app.get("/api/config")
+def public_config():
+    return jsonify(
+        {
+            "google_client_id": GOOGLE_CLIENT_ID,
+            "google_enabled": bool(GOOGLE_CLIENT_ID),
+        }
+    )
+
+
 # ---------- Auth ----------
+@app.post("/api/auth/check-email")
+def check_email():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        return jsonify({"error": "Please enter a valid email address."}), 400
+
+    user = users_col.find_one({"email": email}, {"password_hash": 1, "google_sub": 1})
+    if not user:
+        return jsonify({"exists": False, "has_password": False, "has_google": False})
+    return jsonify(
+        {
+            "exists": True,
+            "has_password": bool(user.get("password_hash")),
+            "has_google": bool(user.get("google_sub")),
+        }
+    )
+
+
+@app.post("/api/auth/google")
+def google_auth():
+    if not GOOGLE_CLIENT_ID:
+        return (
+            jsonify(
+                {
+                    "error": (
+                        "Google Sign-In is not configured yet. "
+                        "Add GOOGLE_CLIENT_ID to .env (and Render Environment Variables)."
+                    )
+                }
+            ),
+            503,
+        )
+
+    data = request.get_json(silent=True) or {}
+    credential = (data.get("credential") or "").strip()
+    if not credential:
+        return jsonify({"error": "Missing Google credential token."}), 400
+
+    try:
+        resp = requests.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": credential},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Could not verify Google token: {exc}"}), 502
+
+    if not resp.ok:
+        return jsonify({"error": "Invalid or expired Google sign-in token."}), 401
+
+    info = resp.json()
+    if info.get("aud") != GOOGLE_CLIENT_ID:
+        return jsonify({"error": "Google token audience mismatch."}), 401
+    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        return jsonify({"error": "Invalid Google token issuer."}), 401
+    if str(info.get("email_verified", "")).lower() != "true":
+        return jsonify({"error": "Your Google email address is not verified."}), 401
+
+    try:
+        exp = int(info.get("exp", 0))
+    except (TypeError, ValueError):
+        exp = 0
+    if exp <= int(utc_now().timestamp()):
+        return jsonify({"error": "Google sign-in token has expired."}), 401
+
+    email = (info.get("email") or "").strip().lower()
+    google_sub = (info.get("sub") or "").strip()
+    if not email or not google_sub:
+        return jsonify({"error": "Google profile is missing required account details."}), 400
+
+    name = (info.get("name") or email.split("@")[0]).strip()
+    picture = (info.get("picture") or "").strip()
+
+    user = users_col.find_one({"email": email})
+    status_code = 200
+    if user:
+        updates = {}
+        if not user.get("google_sub"):
+            updates["google_sub"] = google_sub
+        if picture and user.get("picture") != picture:
+            updates["picture"] = picture
+        if name and not user.get("name"):
+            updates["name"] = name
+        if updates:
+            users_col.update_one({"_id": user["_id"]}, {"$set": updates})
+            user.update(updates)
+    else:
+        user_doc = {
+            "name": name,
+            "email": email,
+            "google_sub": google_sub,
+            "picture": picture,
+            "auth_provider": "google",
+            "created_at": utc_now(),
+        }
+        try:
+            result = users_col.insert_one(user_doc)
+            user_doc["_id"] = result.inserted_id
+            user = user_doc
+            status_code = 201
+        except DuplicateKeyError:
+            user = users_col.find_one({"email": email})
+            if not user:
+                return jsonify({"error": "Could not create account. Please try again."}), 500
+        except PyMongoError as exc:
+            return jsonify({"error": f"Database error: {exc}"}), 500
+
+    token = make_token(str(user["_id"]), user["email"])
+    return jsonify({"token": token, "user": serialize_user(user)}), status_code
 @app.post("/api/auth/register")
 def register():
     data = request.get_json(silent=True) or {}
@@ -384,6 +507,8 @@ def login():
         return jsonify({"error": "Email and password are required."}), 400
 
     user = users_col.find_one({"email": email})
+    if user and user.get("google_sub") and not user.get("password_hash"):
+        return jsonify({"error": "This account uses Google Sign-In. Please click Continue with Google."}), 401
     if not user or not check_password_hash(user.get("password_hash", ""), password):
         return jsonify({"error": "Invalid email or password."}), 401
 
@@ -525,12 +650,17 @@ def serve_js(filename):
     return send_from_directory(os.path.join(BASE_DIR, "js"), filename)
 
 
+@app.get("/assets/<path:filename>")
+def serve_assets(filename):
+    return send_from_directory(os.path.join(BASE_DIR, "assets"), filename)
+
+
 @app.get("/favicon.ico")
 def favicon():
-    return ("", 204)
+    return send_from_directory(os.path.join(BASE_DIR, "assets"), "pandaox-logo.jpg", mimetype="image/jpeg")
 
 
 if __name__ == "__main__":
     backups = ", ".join(groq_model_chain()) if GROQ_API_KEY else "none"
-    print(f"Pilot backend starting on http://{HOST}:{PORT}/ (primary=Gemini/{GEMINI_MODEL}, backups={backups}, db={db.name})")
+    print(f"PANDAOX backend starting on http://{HOST}:{PORT}/ (primary=Gemini/{GEMINI_MODEL}, backups={backups}, db={db.name})")
     app.run(host=HOST, port=PORT, debug=False, use_reloader=False)
