@@ -5,14 +5,83 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PANDAOX – Personal AI Assistant</title>
 <link rel="icon" type="image/jpeg" href="assets/pandaox-logo.jpg">
-<link rel="apple-touch-icon" href="assets/pandaox-logo.jpg">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#090d1f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PANDAOX">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-<link rel="stylesheet" href="css/style.css?v=11">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="css/style.css?v=15">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
+
+<!-- Logo Construction Intro (plays when opening the link) -->
+<div id="logoIntro" class="logo-intro" aria-label="PANDAOX loading animation">
+  <div class="li-grid" aria-hidden="true"></div>
+  <div class="li-stage">
+    <div class="li-emblem">
+      <svg class="li-svg" viewBox="0 0 260 260" aria-hidden="true">
+        <defs>
+          <linearGradient id="liGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#c084fc"/>
+            <stop offset="50%" stop-color="#60a5fa"/>
+            <stop offset="100%" stop-color="#22d3ee"/>
+          </linearGradient>
+          <linearGradient id="liGrad2" x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#22d3ee"/>
+            <stop offset="55%" stop-color="#818cf8"/>
+            <stop offset="100%" stop-color="#e879f9"/>
+          </linearGradient>
+          <filter id="liGlow" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="3.2" result="blur"/>
+            <feMerge>
+              <feMergeNode in="blur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+        </defs>
+
+        <!-- Blueprint crosshair & outer guide circle -->
+        <g class="li-blueprint">
+          <circle cx="130" cy="130" r="118" class="li-guide"/>
+          <circle cx="130" cy="130" r="56" class="li-guide inner"/>
+          <line x1="130" y1="4" x2="130" y2="256" class="li-cross"/>
+          <line x1="4" y1="130" x2="256" y2="130" class="li-cross"/>
+        </g>
+
+        <!-- Three glowing atomic orbital rings drawing themselves -->
+        <g filter="url(#liGlow)" class="li-orbits">
+          <ellipse cx="130" cy="130" rx="106" ry="44" transform="rotate(-32 130 130)" class="li-orbit o1" stroke="url(#liGrad1)"/>
+          <ellipse cx="130" cy="130" rx="106" ry="44" transform="rotate(32 130 130)" class="li-orbit o2" stroke="url(#liGrad2)"/>
+          <ellipse cx="130" cy="130" rx="106" ry="44" transform="rotate(90 130 130)" class="li-orbit o3" stroke="url(#liGrad1)"/>
+        </g>
+
+        <!-- Glowing orbiting construction nodes -->
+        <g class="li-nodes">
+          <circle cx="212" cy="76" r="4.5" fill="#22d3ee" class="li-node n1"/>
+          <circle cx="48" cy="184" r="4.5" fill="#e879f9" class="li-node n2"/>
+          <circle cx="130" cy="24" r="4" fill="#60a5fa" class="li-node n3"/>
+          <circle cx="212" cy="184" r="3.5" fill="#818cf8" class="li-node n4"/>
+        </g>
+      </svg>
+
+      <div class="li-core-ring" aria-hidden="true"></div>
+      <img src="assets/pandaox-logo.jpg" alt="PANDAOX logo" class="li-logo">
+    </div>
+
+    <div class="li-wordmark">
+      <div class="li-title">PANDAOX</div>
+      <div class="li-progress" aria-hidden="true"><div class="li-progress-bar"></div></div>
+    </div>
+  </div>
+  <button type="button" id="logoIntroSkip" class="splash-skip" aria-label="Skip logo animation">Skip</button>
+</div>
 
 <!-- Auth (ChatGPT-inspired minimal layout) -->
 <div id="auth" class="auth" hidden>
@@ -63,12 +132,6 @@
   </main>
 </div>
 
-<!-- Post-login full-page intro -->
-<div id="splash" class="splash" hidden aria-label="PANDAOX loading animation">
-  <video id="splashVideo" class="splash-video" src="assets/pandaox-intro.mp4" playsinline muted preload="auto"></video>
-  <button type="button" id="splashSkip" class="splash-skip" aria-label="Skip intro">Skip</button>
-</div>
-
 <!-- App -->
 <div id="app" class="app" hidden>
   <aside id="sidebar" class="sidebar">
@@ -78,6 +141,7 @@
     </div>
     <button class="btn primary block" id="newChat">+ New chat</button>
     <div id="featureNav" class="feature-nav" aria-label="Tools">
+      <button type="button" class="feature-btn" id="navStudy" data-view="study">Study Planner</button>
       <button type="button" class="feature-btn" id="navCareer" data-view="career">Career &amp; Skill Advisor</button>
       <button type="button" class="feature-btn" id="navResume" data-view="resume">Create Your Resume</button>
       <button type="button" class="feature-btn" id="navBilling" data-view="billing">Billing &amp; Usage</button>
@@ -249,6 +313,69 @@
       </div>
     </section>
 
+    <!-- Study Planner Panel -->
+    <section id="panelStudy" class="tool-panel" hidden>
+      <div class="tool-inner">
+        <div class="tool-header">
+          <div>
+            <h2>Study Planner</h2>
+            <p class="muted">Schedule your study time in 12-hour AM/PM format and get reminded <strong>5 minutes before</strong> it starts.</p>
+          </div>
+          <button type="button" class="btn" data-back-chat>Back to chat</button>
+        </div>
+
+        <div class="account-banner" id="studyNotifyBanner">
+          <div>
+            <strong>5-Minute Reminder Alerts</strong>
+            <div class="muted small" id="studyNotifyStatus">Enable notifications to get alerted on your PC or phone 5 minutes before every study session.</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="testNotifyBtn">Test Notification</button>
+            <button type="button" class="btn primary" id="enablePushBtn">Enable Notifications</button>
+          </div>
+        </div>
+
+        <div class="tool-grid-2">
+          <form id="studyForm" class="card-panel">
+            <h3>Add Study Session</h3>
+            <label>Study Topic / Subject
+              <input id="stTitle" type="text" placeholder="e.g. Data Structures – Trees" maxlength="120" required>
+            </label>
+            <div class="study-time-row">
+              <label>Hour
+                <select id="stHour" aria-label="Hour"></select>
+              </label>
+              <label>Minute
+                <select id="stMinute" aria-label="Minute"></select>
+              </label>
+              <label>AM / PM
+                <select id="stMeridiem" aria-label="AM or PM">
+                  <option value="AM">AM</option>
+                  <option value="PM" selected>PM</option>
+                </select>
+              </label>
+            </div>
+            <label>Schedule Type
+              <select id="stType">
+                <option value="today">Today Only (Free)</option>
+                <option value="weekly">All Days – Weekly Plan (Subscription)</option>
+              </select>
+            </label>
+            <div id="stWeeklyNote" class="muted small"></div>
+            <button type="submit" class="btn primary block" id="stSaveBtn">Save Study Time</button>
+          </form>
+
+          <div class="card-panel">
+            <div class="panel-bar">
+              <h3>Your Study Schedule</h3>
+              <span id="stCountBadge" class="pill">0 plans</span>
+            </div>
+            <div id="studyList" class="saved-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- User Settings Panel (Profile, Billing Status, Delete Account) -->
     <section id="panelSettings" class="tool-panel" hidden>
       <div class="tool-inner settings-inner">
@@ -285,6 +412,17 @@
           </div>
         </div>
 
+        <div class="card-panel">
+          <div class="panel-bar">
+            <h3>Install PANDAOX App</h3>
+            <span id="pwaInstallBadge" class="pill">Web App</span>
+          </div>
+          <p class="muted small" style="margin:0" id="pwaInstallDesc">Install PANDAOX on your mobile home screen or laptop dock to use it like a native app with fast launch and desktop study notifications.</p>
+          <div class="btn-row">
+            <button type="button" class="btn primary" id="installAppBtn">Install App</button>
+          </div>
+        </div>
+
         <div class="card-panel danger-zone">
           <h3>Danger Zone</h3>
           <p class="muted small" style="margin:0">Permanently delete your PANDAOX account along with all saved chats, resumes, usage logs, and payment records. This action cannot be undone.</p>
@@ -317,6 +455,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-<script src="js/app.js?v=16"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script src="js/app.js?v=22"></script>
 </body>
 </html>

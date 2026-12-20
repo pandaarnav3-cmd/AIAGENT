@@ -108,6 +108,107 @@ button,input,select,textarea{font:inherit;color:inherit}
   display:grid;place-items:center;opacity:1;
   transition:opacity .45s ease;
 }
+
+/* ---------- Initial Logo Construction Intro ---------- */
+.logo-intro{
+  position:fixed;inset:0;z-index:300;overflow:hidden;
+  display:grid;place-items:center;
+  background:radial-gradient(circle at 50% 44%,#121a38 0%,#090d1f 52%,#04060c 100%);
+  color:#f4f7ff;opacity:1;
+  transition:opacity .55s ease,transform .55s ease;
+}
+.logo-intro.hide{opacity:0;transform:scale(1.04);pointer-events:none}
+.li-grid{
+  position:absolute;inset:0;opacity:.22;
+  background-image:
+    linear-gradient(rgba(129,140,248,.16) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(34,211,238,.16) 1px,transparent 1px);
+  background-size:44px 44px;
+  mask-image:radial-gradient(circle at center,#000 18%,transparent 72%);
+  -webkit-mask-image:radial-gradient(circle at center,#000 18%,transparent 72%);
+  animation:liGridFade 1.4s ease forwards;
+}
+.li-stage{
+  position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:1.15rem;
+}
+.li-emblem{position:relative;width:248px;height:248px;display:grid;place-items:center}
+.li-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.li-guide{
+  fill:none;stroke:rgba(148,163,184,.28);stroke-width:1.1;stroke-dasharray:5 6;
+  opacity:0;animation:liFadeIn .45s ease .05s forwards,liSpinSlow 18s linear infinite;
+  transform-origin:130px 130px;
+}
+.li-guide.inner{stroke:rgba(34,211,238,.35);animation-direction:normal,reverse}
+.li-cross{stroke:rgba(148,163,184,.16);stroke-width:1;opacity:0;animation:liFadeIn .4s ease forwards}
+.li-orbit{
+  fill:none;stroke-width:3;stroke-linecap:round;
+  stroke-dasharray:520;stroke-dashoffset:520;
+  animation:liDrawOrbit 1.05s cubic-bezier(.4,0,.2,1) forwards;
+}
+.li-orbit.o1{animation-delay:.12s}
+.li-orbit.o2{animation-delay:.28s}
+.li-orbit.o3{animation-delay:.44s}
+.li-node{opacity:0;transform-origin:center;animation:liNodePop .45s cubic-bezier(.22,1,.36,1) forwards,liPulse 1.8s ease-in-out infinite}
+.li-node.n1{animation-delay:.78s,1.15s}
+.li-node.n2{animation-delay:.9s,1.25s}
+.li-node.n3{animation-delay:1.02s,1.35s}
+.li-node.n4{animation-delay:1.12s,1.45s}
+.li-core-ring{
+  position:absolute;width:118px;height:118px;border-radius:50%;
+  border:2px solid rgba(34,211,238,.7);opacity:0;
+  box-shadow:0 0 28px rgba(129,140,248,.55),0 0 48px rgba(34,211,238,.35);
+  animation:liRingBurst .85s ease .85s forwards;
+}
+.li-logo{
+  position:relative;z-index:2;width:112px;height:112px;border-radius:28px;object-fit:cover;
+  opacity:0;transform:scale(.45) rotate(-14deg);
+  box-shadow:0 0 0 2px rgba(255,255,255,.14),0 14px 48px rgba(96,165,250,.48),0 0 36px rgba(192,132,252,.35);
+  animation:liLogoBuild .82s cubic-bezier(.2,1.18,.35,1) .82s forwards;
+}
+.li-wordmark{text-align:center;display:flex;flex-direction:column;align-items:center;gap:.35rem}
+.li-title{
+  font-size:2rem;font-weight:700;letter-spacing:.36em;text-indent:.36em;
+  background:linear-gradient(90deg,#e879f9,#60a5fa,#22d3ee);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  opacity:0;transform:translateY(14px);
+  animation:liTitleIn .7s cubic-bezier(.22,1,.36,1) 1.25s forwards;
+}
+.li-tagline{
+  font-size:.86rem;letter-spacing:.12em;text-transform:uppercase;color:#94a3b8;
+  opacity:0;transform:translateY(8px);
+  animation:liFadeUp .55s ease 1.5s forwards;
+}
+.li-progress{
+  width:150px;height:3px;border-radius:999px;background:rgba(148,163,184,.2);
+  overflow:hidden;margin-top:.35rem;opacity:0;animation:liFadeIn .3s ease .9s forwards;
+}
+.li-progress-bar{
+  height:100%;width:0%;border-radius:999px;
+  background:linear-gradient(90deg,#c084fc,#60a5fa,#22d3ee);
+  animation:liProgressFill 3.85s ease .1s forwards;
+}
+@keyframes liGridFade{0%{opacity:0}40%{opacity:.28}100%{opacity:.14}}
+@keyframes liFadeIn{to{opacity:1}}
+@keyframes liSpinSlow{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes liDrawOrbit{to{stroke-dashoffset:0}}
+@keyframes liNodePop{from{opacity:0}to{opacity:1}}
+@keyframes liPulse{0%,100%{opacity:.75}50%{opacity:1}}
+@keyframes liRingBurst{
+  0%{opacity:0;transform:scale(.65)}
+  45%{opacity:.9;transform:scale(1.06)}
+  100%{opacity:0;transform:scale(1.65)}
+}
+@keyframes liLogoBuild{
+  0%{opacity:0;transform:scale(.45) rotate(-14deg);filter:blur(6px)}
+  65%{opacity:1;transform:scale(1.05) rotate(2deg);filter:blur(0)}
+  100%{opacity:1;transform:scale(1) rotate(0deg);filter:blur(0)}
+}
+@keyframes liTitleIn{
+  from{opacity:0;transform:translateY(14px);letter-spacing:.42em;text-indent:.42em}
+  to{opacity:1;transform:translateY(0);letter-spacing:.2em;text-indent:.2em}
+}
+@keyframes liFadeUp{to{opacity:1;transform:translateY(0)}}
+@keyframes liProgressFill{to{width:100%}}
 .splash.fade-out{opacity:0;pointer-events:none}
 .splash-video{width:100%;height:100%;object-fit:cover;display:block}
 .splash-skip{
@@ -154,6 +255,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 .body{max-width:100%;overflow-wrap:anywhere}
 .body a,.resume-preview a{color:var(--accent);text-decoration:underline;text-underline-offset:2px;cursor:pointer;word-break:break-word}
 .body a:hover,.resume-preview a:hover{opacity:.8}
+.body .katex-display{overflow-x:auto;overflow-y:hidden;padding:.45rem 0;margin:.6rem 0}
+.body .katex{font-size:1.05em}
 .msg.assistant .body>:first-child{margin-top:0}
 .body pre{position:relative;background:#0d1117;border-radius:8px;padding:1rem;overflow-x:auto;margin:.8rem 0}
 .body code{font-family:var(--mono);font-size:.88rem}
@@ -362,6 +465,17 @@ button,input,select,textarea{font:inherit;color:inherit}
 .settings-row-line:last-child{border-bottom:0;padding-bottom:0}
 .danger-zone{border-color:rgba(179,38,30,.35)}
 .danger-zone h3{margin:0;color:var(--err)}
+.study-time-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:.6rem}
+.study-item{
+  display:flex;align-items:center;justify-content:space-between;gap:.75rem;
+  padding:.65rem .8rem;border:1px solid var(--line);border-radius:10px;background:var(--bg);
+}
+.study-item.done{opacity:.62}
+.study-item.done .study-title{text-decoration:line-through}
+.study-main{display:flex;align-items:flex-start;gap:.6rem;min-width:0;flex:1}
+.study-main input[type=checkbox]{width:17px;height:17px;margin-top:.15rem;accent-color:var(--accent);flex:none}
+.study-title{font-weight:600;font-size:.93rem;overflow-wrap:anywhere}
+.study-meta{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;margin-top:.2rem;font-size:.78rem;color:var(--muted)}
 .modal-input{
   width:100%;padding:.58rem .75rem;border:1px solid var(--line);border-radius:8px;
   background:var(--bg);font-size:.94rem;

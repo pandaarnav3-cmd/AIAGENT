@@ -18,6 +18,7 @@ DEFAULT_SETTINGS = {
     "billing_enabled": True,
     "resume_enabled": True,
     "career_advisor_enabled": True,
+    "study_planner_enabled": True,
     "default_daily_limit": 20,
     "billing_notice": "Choose a plan that fits your daily learning and building goals. Contact admin to activate paid upgrades.",
     "resume_instructions": (
@@ -420,6 +421,7 @@ def create_feature_blueprint(
             "status": user.get("status", "active"),
             "is_online": bool(user.get("is_online", False)),
             "is_unlimited": unlimited,
+            "study_weekly_bypass": bool(user.get("study_weekly_bypass", False)),
             "plan_slug": user.get("plan_slug", "free"),
             "payment_status": user.get("payment_status", "free"),
             "daily_limit_override": user.get("daily_limit_override"),
@@ -428,6 +430,7 @@ def create_feature_blueprint(
             "chats_count": chats_count,
             "messages_count": messages_count,
             "resumes_count": resumes_count,
+            "study_plans_count": db["pilot_study_plans"].count_documents({"user_id": uid}),
             "storage_bytes": total_bytes,
             "chat_storage_bytes": chat_bytes,
             "resume_storage_bytes": resume_bytes,
@@ -447,6 +450,7 @@ def create_feature_blueprint(
                 "billing_enabled": bool(s.get("billing_enabled", True)),
                 "resume_enabled": bool(s.get("resume_enabled", True)),
                 "career_advisor_enabled": bool(s.get("career_advisor_enabled", True)),
+                "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
                 "default_daily_limit": int(s.get("default_daily_limit", 20)),
                 "billing_notice": s.get("billing_notice", ""),
             }
@@ -787,6 +791,7 @@ def create_feature_blueprint(
                     "billing_enabled": bool(settings.get("billing_enabled", True)),
                     "resume_enabled": bool(settings.get("resume_enabled", True)),
                     "career_advisor_enabled": bool(settings.get("career_advisor_enabled", True)),
+                    "study_planner_enabled": bool(settings.get("study_planner_enabled", True)),
                     "default_daily_limit": int(settings.get("default_daily_limit", 20)),
                     "billing_notice": settings.get("billing_notice", ""),
                     "resume_instructions": settings.get("resume_instructions", ""),
@@ -854,6 +859,9 @@ def create_feature_blueprint(
         if "is_unlimited" in data:
             updates["is_unlimited"] = bool(data.get("is_unlimited"))
 
+        if "study_weekly_bypass" in data:
+            updates["study_weekly_bypass"] = bool(data.get("study_weekly_bypass"))
+
         if "daily_limit_override" in data:
             raw_limit = data.get("daily_limit_override")
             if raw_limit is None or raw_limit == "":
@@ -920,6 +928,8 @@ def create_feature_blueprint(
         resumes_col.delete_many({"user_id": oid})
         usage_col.delete_many({"user_id": oid})
         payments_col.delete_many({"user_id": oid})
+        db["pilot_study_plans"].delete_many({"user_id": oid})
+        db["pilot_fcm_tokens"].delete_many({"user_id": oid})
         return jsonify({"ok": True, "message": "User and all associated data were deleted."})
 
     # ---------- Admin Feature Settings ----------
@@ -933,6 +943,7 @@ def create_feature_blueprint(
                     "billing_enabled": bool(s.get("billing_enabled", True)),
                     "resume_enabled": bool(s.get("resume_enabled", True)),
                     "career_advisor_enabled": bool(s.get("career_advisor_enabled", True)),
+                    "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
                     "default_daily_limit": int(s.get("default_daily_limit", 20)),
                     "billing_notice": s.get("billing_notice", ""),
                     "resume_instructions": s.get("resume_instructions", ""),
@@ -945,7 +956,7 @@ def create_feature_blueprint(
     def admin_update_settings():
         data = request.get_json(silent=True) or {}
         updates = {"updated_at": _utc_now()}
-        for bool_key in ("billing_enabled", "resume_enabled", "career_advisor_enabled"):
+        for bool_key in ("billing_enabled", "resume_enabled", "career_advisor_enabled", "study_planner_enabled"):
             if bool_key in data:
                 updates[bool_key] = bool(data[bool_key])
         if "default_daily_limit" in data:

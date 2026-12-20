@@ -21,6 +21,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from admin_features import create_feature_blueprint
+from study_planner import create_study_planner_blueprint
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -39,6 +40,8 @@ GEMINI_MODEL = _env("GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flas
 GEMINI_IMAGE_API_KEY = _env("GEMINI_IMAGE_API_KEY")
 GEMINI_VISION_MODEL = _env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
 GEMINI_IMAGE_MODEL = _env("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image") or "gemini-2.5-flash-image"
+POLLINATIONS_API_KEY = _env("POLLINATIONS_API_KEY")
+POLLINATIONS_MODEL = _env("POLLINATIONS_MODEL", "flux") or "flux"
 GROQ_API_KEY = _env("GROQ_API_KEY")
 GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL = _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
@@ -135,6 +138,7 @@ def ensure_indexes():
             users_col.create_index("email", unique=True)
             chats_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
             _feature_helpers["ensure_feature_indexes_and_seed"]()
+            _study_helpers["ensure_study_indexes"]()
             _indexes_ready = True
         except PyMongoError as exc:
             print(f"Warning: could not ensure MongoDB indexes: {exc}")
@@ -152,6 +156,9 @@ LINK_RULE = (
     "and only share real, well-known official URLs you are confident exist — never invent or guess deep page URLs. "
     "For YouTube, NEVER guess or invent youtube.com/watch?v= or youtu.be/ video IDs; instead always share a working "
     "YouTube search link using + instead of spaces, like [Topic Tutorials on YouTube](https://www.youtube.com/results?search_query=python+tutorial)."
+    " For mathematical formulas and polynomials, write clean standard LaTeX using $...$ for inline math and $$...$$ "
+    "on its own line for display equations, and write polynomials in standard form from highest degree to constant term "
+    "(e.g., $P(x) = ax^2 + bx + c$)."
 )
 
 YT_MD_RE = re.compile(
@@ -345,7 +352,7 @@ def _parse_image_payload(raw_img):
     return {"mime_type": mime, "data": data}, None
 
 
-def call_gemini(history: list, mode: str, *, use_vision: bool = False) -> str:
+def call_gemini(history: list, mode: str, *, use_vision: bool = False, key_override: str = "") -> str:
     system_prompt = MODE_PROMPTS.get(mode, MODE_PROMPTS["auto"])
     contents = []
     for msg in history:
@@ -360,7 +367,7 @@ def call_gemini(history: list, mode: str, *, use_vision: bool = False) -> str:
         if parts:
             contents.append({"role": role, "parts": parts})
 
-    api_key = (GEMINI_IMAGE_API_KEY or GEMINI_API_KEY) if use_vision else GEMINI_API_KEY
+    api_key = key_override or ((GEMINI_IMAGE_API_KEY or GEMINI_API_KEY) if use_vision else GEMINI_API_KEY)
     model = GEMINI_VISION_MODEL if use_vision else GEMINI_MODEL
     if not api_key:
         raise RuntimeError("No Gemini API key configured for this request.")
@@ -427,13 +434,38 @@ def _clean_image_prompt(prompt: str) -> str:
 
 
 def _call_pollinations_image(prompt: str):
-    """Free backup text-to-image generator when Gemini image quota is 0."""
+    """Generate a realistic image via Pollinations.ai (uses POLLINATIONS_API_KEY first)."""
     clean = _clean_image_prompt(prompt)
     seed = random.randint(1, 9_999_999)
     encoded = quote(clean[:400], safe="")
-    url = f"https://image.pollinations.ai/prompt/{encoded}"
+    errors = []
+
+    if POLLINATIONS_API_KEY:
+        try:
+            resp = requests.get(
+                f"https://gen.pollinations.ai/image/{encoded}",
+                headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"},
+                params={
+                    "width": 1024,
+                    "height": 1024,
+                    "model": POLLINATIONS_MODEL,
+                    "seed": seed,
+                    "nologo": "true",
+                },
+                timeout=45,
+            )
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
+                b64 = base64.b64encode(resp.content).decode("ascii")
+                mime = ct.split(";", 1)[0].strip() or "image/jpeg"
+                return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
+            errors.append(f"gen.pollinations.ai HTTP {resp.status_code}")
+        except requests.RequestException as exc:
+            errors.append(f"gen.pollinations.ai: {exc}")
+
+    # Anonymous fallback if authenticated endpoint fails temporarily
     resp = requests.get(
-        url,
+        f"https://image.pollinations.ai/prompt/{encoded}",
         params={"width": 1024, "height": 1024, "seed": seed, "nologo": "true"},
         timeout=35,
     )
@@ -442,21 +474,25 @@ def _call_pollinations_image(prompt: str):
         b64 = base64.b64encode(resp.content).decode("ascii")
         mime = ct.split(";", 1)[0].strip() or "image/jpeg"
         return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
-    raise RuntimeError(f"Backup image service returned HTTP {resp.status_code}.")
+    errors.append(f"image.pollinations.ai HTTP {resp.status_code}")
+    raise RuntimeError("Pollinations error: " + " | ".join(errors))
 
 
 def call_gemini_image(prompt: str):
-    """Try GEMINI_IMAGE_API_KEY first, then automatically fall back to free Pollinations AI."""
+    """Primary: Pollinations.ai (POLLINATIONS_API_KEY). Fallback: Gemini image models."""
+    errors = []
+
+    try:
+        return _call_pollinations_image(prompt)
+    except (requests.RequestException, RuntimeError) as exc:
+        print(f"[image-fallback] Pollinations failed: {exc}")
+        errors.append(str(exc))
+
     api_key = GEMINI_IMAGE_API_KEY or GEMINI_API_KEY
-    last_err = ""
-
     if api_key:
-        models = []
-        for candidate in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image"):
-            if candidate and candidate not in models:
-                models.append(candidate)
-
-        for model in models:
+        for model in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image"):
+            if not model:
+                continue
             try:
                 resp = requests.post(
                     f"{GEMINI_BASE_URL}/{model}:generateContent",
@@ -465,24 +501,17 @@ def call_gemini_image(prompt: str):
                         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                         "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
                     },
-                    timeout=18,
+                    timeout=20,
                 )
             except requests.RequestException as exc:
-                last_err = f"{model}: {exc}"
+                errors.append(f"{model}: {exc}")
                 continue
-
             if resp.status_code == 429:
-                print(f"[image-fallback] Gemini ({model}) quota 429 -> switching to Pollinations AI")
-                last_err = f"{model} returned HTTP 429 (quota limit reached)."
+                errors.append(f"{model}: HTTP 429")
                 break
             if not resp.ok:
-                try:
-                    msg = resp.json().get("error", {}).get("message", resp.text)
-                except ValueError:
-                    msg = resp.text
-                last_err = f"{model}: {msg}"
+                errors.append(f"{model}: HTTP {resp.status_code}")
                 continue
-
             data = resp.json()
             parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
             caption_parts = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
@@ -491,13 +520,9 @@ def call_gemini_image(prompt: str):
                 if inline and inline.get("data"):
                     mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
                     return f"data:{mime};base64,{inline['data']}", "\n".join(caption_parts).strip()
-            last_err = f"{model} did not return an image."
+            errors.append(f"{model}: no image returned")
 
-    # Automatic backup so text-to-image works immediately even on Gemini Free Tier
-    try:
-        return _call_pollinations_image(prompt)
-    except (requests.RequestException, RuntimeError) as exc:
-        raise RuntimeError(f"Could not generate image. Gemini: {last_err} | Backup: {exc}")
+    raise RuntimeError("Could not generate image. " + " | ".join(errors))
 
 
 def call_groq(history: list, mode: str, model: str) -> str:
@@ -544,16 +569,24 @@ def call_groq(history: list, mode: str, model: str) -> str:
     return reply
 
 
+def _gemini_key_chain() -> list:
+    keys = []
+    for k in (GEMINI_API_KEY, GEMINI_IMAGE_API_KEY):
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
 def generate_reply(history: list, mode: str):
-    """Try Gemini first, then automatically fall back across Groq models."""
+    """Try Gemini Key #1, then Gemini Key #2, then automatically fall back across Groq models."""
     errors = []
 
-    if GEMINI_API_KEY:
+    for idx, key in enumerate(_gemini_key_chain(), start=1):
         try:
-            return call_gemini(history, mode), f"Gemini ({GEMINI_MODEL})"
+            return call_gemini(history, mode, key_override=key), f"Gemini #{idx} ({GEMINI_MODEL})"
         except (requests.RequestException, RuntimeError) as exc:
-            print(f"[fallback] Gemini ({GEMINI_MODEL}) failed: {exc}")
-            errors.append(f"Gemini ({GEMINI_MODEL}): {exc}")
+            print(f"[fallback] Gemini #{idx} ({GEMINI_MODEL}) failed: {exc}")
+            errors.append(f"Gemini #{idx} ({GEMINI_MODEL}): {exc}")
 
     if GROQ_API_KEY:
         for model in groq_model_chain():
@@ -582,13 +615,15 @@ def health():
             "db_name": db.name,
             "primary_provider": f"Gemini ({GEMINI_MODEL})" if GEMINI_API_KEY else f"Groq ({GROQ_MODEL})",
             "gemini_configured": bool(GEMINI_API_KEY),
-            "image_key_configured": bool(GEMINI_IMAGE_API_KEY),
+            "gemini_text_keys_count": len(_gemini_key_chain()),
+            "image_key_configured": bool(POLLINATIONS_API_KEY or GEMINI_IMAGE_API_KEY),
+            "pollinations_configured": bool(POLLINATIONS_API_KEY),
             "vision_configured": bool(GEMINI_IMAGE_API_KEY or GEMINI_API_KEY),
             "groq_configured": bool(GROQ_API_KEY),
             "google_configured": bool(GOOGLE_CLIENT_ID),
             "model": GEMINI_MODEL,
             "vision_model": GEMINI_VISION_MODEL,
-            "image_model": GEMINI_IMAGE_MODEL,
+            "image_model": POLLINATIONS_MODEL if POLLINATIONS_API_KEY else GEMINI_IMAGE_MODEL,
             "backup_models": groq_model_chain() if GROQ_API_KEY else [],
         }
     )
@@ -865,6 +900,7 @@ def delete_own_account():
     deleted = _feature_helpers["delete_user_data"](g.user["_id"])
     if not deleted:
         return jsonify({"error": "Account not found."}), 404
+    _study_helpers["delete_user_study_data"](g.user["_id"])
     return jsonify({"ok": True, "message": "Your account and all saved data have been permanently deleted."})
 
 
@@ -1160,6 +1196,18 @@ _features_bp, _feature_helpers = create_feature_blueprint(
 )
 app.register_blueprint(_features_bp)
 
+# Register Study Planner + Firebase Cloud Messaging blueprint
+_study_bp, _study_helpers = create_study_planner_blueprint(
+    db=db,
+    users_col=users_col,
+    require_auth=require_auth,
+    parse_object_id=parse_object_id,
+    get_settings=_feature_helpers["get_settings"],
+    is_user_unlimited=_feature_helpers["is_user_unlimited"],
+)
+app.register_blueprint(_study_bp)
+_study_helpers["start_reminder_worker"]()
+
 
 # ---------- Static frontend ----------
 @app.get("/")
@@ -1185,6 +1233,19 @@ def serve_assets(filename):
 @app.get("/favicon.ico")
 def favicon():
     return send_from_directory(os.path.join(BASE_DIR, "assets"), "pandaox-logo.jpg", mimetype="image/jpeg")
+
+
+@app.get("/manifest.webmanifest")
+def pwa_manifest():
+    return send_from_directory(BASE_DIR, "manifest.webmanifest", mimetype="application/manifest+json")
+
+
+@app.get("/sw.js")
+def pwa_sw():
+    resp = send_from_directory(BASE_DIR, "sw.js", mimetype="application/javascript")
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 if __name__ == "__main__":

@@ -1,0 +1,26 @@
+{
+  "name": "PANDAOX",
+  "short_name": "PANDAOX",
+  "description": "PANDAOX Personal AI Assistant, Study Planner, Resume Builder, and Career Advisor.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090d1f",
+  "theme_color": "#090d1f",
+  "categories": ["productivity", "education", "utilities"],
+  "icons": [
+    {
+      "src": "/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

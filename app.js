@@ -14,7 +14,7 @@ const S = {
   authEmail: '',
   googleClientId: '',
   googleReady: false,
-  features: { billing_enabled: true, resume_enabled: true, career_advisor_enabled: true, default_daily_limit: 20 },
+  features: { billing_enabled: true, resume_enabled: true, career_advisor_enabled: true, study_planner_enabled: true, default_daily_limit: 20 },
   careers: [],
   selectedSkills: new Set(),
   currentResumeMd: '',
@@ -24,6 +24,10 @@ const S = {
   chatUserTurns: 0,
   limitLocked: false,
   pendingImage: null, // { mime_type, data, data_url, name }
+  studyTimer: null,
+  firebaseInitDone: false,
+  deferredInstallPrompt: null,
+  swReg: null,
 };
 
 /* ---------- Toasts & Custom Modal ---------- */
@@ -185,6 +189,7 @@ function showApp(user) {
   if ($('rName') && !$('rName').value) $('rName').value = user.name || '';
   if ($('rEmail') && !$('rEmail').value) $('rEmail').value = user.email || '';
   loadFeatures().then(() => loadUsage()).then(() => loadChats());
+  startStudyReminderPoller();
   switchView('chat');
   newChat();
 }
@@ -200,6 +205,7 @@ function clearLocalSession(message) {
   S.usedToday = 0;
   S.limitLocked = false;
   S.authEmail = '';
+  if (S.studyTimer) { clearInterval(S.studyTimer); S.studyTimer = null; }
   $('aEmail').value = '';
   $('aName').value = '';
   $('aPass').value = '';
@@ -282,7 +288,7 @@ function finishAuth(data) {
   S.token = data.token;
   localStorage.setItem('pilot_token', data.token);
   $('aPass').value = '';
-  showSplashThenApp(data.user);
+  showApp(data.user);
 }
 
 async function handleGoogleAccessToken(tokenResponse) {
@@ -419,7 +425,9 @@ async function loadFeatures() {
     $('navCareer').hidden = !f.career_advisor_enabled;
     $('navResume').hidden = !f.resume_enabled;
     $('navBilling').hidden = !f.billing_enabled;
-    $('featureNav').hidden = !f.career_advisor_enabled && !f.resume_enabled && !f.billing_enabled;
+    if ($('navStudy')) $('navStudy').hidden = !f.study_planner_enabled;
+    $('featureNav').hidden = !f.career_advisor_enabled && !f.resume_enabled && !f.billing_enabled && !f.study_planner_enabled;
+    if (S.view === 'study' && !f.study_planner_enabled) switchView('chat');
     if (S.view === 'career' && !f.career_advisor_enabled) switchView('chat');
     if (S.view === 'resume' && !f.resume_enabled) switchView('chat');
     if (S.view === 'billing' && !f.billing_enabled) switchView('chat');
@@ -501,6 +509,7 @@ function switchView(view) {
   $('panelBilling').hidden = view !== 'billing';
   $('panelResume').hidden = view !== 'resume';
   $('panelCareer').hidden = view !== 'career';
+  if ($('panelStudy')) $('panelStudy').hidden = view !== 'study';
   $('panelSettings').hidden = view !== 'settings';
 
   document.querySelectorAll('.feature-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
@@ -515,8 +524,13 @@ function switchView(view) {
   } else if (view === 'career') {
     $('chatTitle').textContent = 'Career & Skill Advisor';
     loadCareers();
+  } else if (view === 'study') {
+    $('chatTitle').textContent = 'Study Planner';
+    initStudyTimeSelectors();
+    loadStudyPlans();
   } else if (view === 'settings') {
     $('chatTitle').textContent = 'Settings';
+    syncInstallButton();
     loadSettingsView();
   } else {
     $('chatTitle').textContent = S.chatId ? $('chatTitle').textContent : 'New chat';
@@ -593,6 +607,348 @@ function fmtMoney(amount, currency = 'INR') {
   const num = Number(amount || 0);
   const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2);
   return `${sym}${formatted}`;
+}
+
+/* ---------- Study Planner + Firebase Push Reminders ---------- */
+function initStudyTimeSelectors() {
+  const hr = $('stHour');
+  const mn = $('stMinute');
+  if (!hr || hr.options.length) return;
+  for (let h = 1; h <= 12; h++) {
+    const o = document.createElement('option');
+    o.value = String(h);
+    o.textContent = String(h).padStart(2, '0');
+    if (h === 7) o.selected = true;
+    hr.appendChild(o);
+  }
+  for (let m = 0; m < 60; m++) {
+    const o = document.createElement('option');
+    o.value = String(m);
+    o.textContent = String(m).padStart(2, '0');
+    if (m === 0) o.selected = true;
+    mn.appendChild(o);
+  }
+}
+
+async function loadStudyPlans() {
+  try {
+    const d = await api('/api/study-planner');
+    const note = $('stWeeklyNote');
+    const weeklyOpt = $('stType').querySelector('option[value="weekly"]');
+    if (d.can_use_weekly) {
+      weeklyOpt.textContent = 'All Days – Weekly Plan (Unlocked)';
+      note.textContent = 'Weekly Plan access is active on your account.';
+    } else {
+      weeklyOpt.textContent = 'All Days – Weekly Plan (Subscription required)';
+      note.textContent = 'Today plans are free. All-day Weekly plans require a paid subscription (or Admin bypass).';
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      $('enablePushBtn').textContent = 'Notifications Enabled';
+      $('studyNotifyStatus').textContent = d.server_push_ready
+        ? 'Firebase push + live 5-minute reminders are active on this device.'
+        : 'Live 5-minute browser reminders are active on this device (add VAPID key & Service Account on Render for background push when tab is closed).';
+    }
+
+    const list = $('studyList');
+    const plans = d.plans || [];
+    $('stCountBadge').textContent = `${plans.length} plan${plans.length === 1 ? '' : 's'}`;
+    list.innerHTML = '';
+    if (!plans.length) {
+      list.innerHTML = '<div class="muted small">No study sessions scheduled yet. Add your first study time on the left!</div>';
+      return;
+    }
+
+    plans.forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'study-item' + (p.completed_today ? ' done' : '');
+      const main = document.createElement('div');
+      main.className = 'study-main';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!p.completed_today;
+      cb.onchange = async () => {
+        try {
+          await api(`/api/study-planner/${p.id}`, 'PATCH', { completed: cb.checked });
+          loadStudyPlans();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+      const info = document.createElement('div');
+      info.innerHTML = `
+        <div class="study-title">${escapeHtml(p.title)}</div>
+        <div class="study-meta">
+          <span class="pill">${escapeHtml(p.time_12h)}</span>
+          <span class="pill ${p.schedule_type === 'weekly' ? 'good' : ''}">${p.schedule_type === 'weekly' ? 'All Days (Weekly)' : 'Today'}</span>
+          <span>Reminder at ${escapeHtml(p.reminder_12h)}</span>
+        </div>
+      `;
+      main.append(cb, info);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'del';
+      del.style.cssText = 'background:none;border:0;color:var(--err);cursor:pointer;font-size:.82rem';
+      del.textContent = 'Delete';
+      del.onclick = async () => {
+        const ok = await confirmModal({
+          title: 'Delete study plan?',
+          message: `Remove "${p.title}" (${p.time_12h}) from your schedule?`,
+          confirmText: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api(`/api/study-planner/${p.id}`, 'DELETE');
+          toast('Study plan removed.', 'success');
+          loadStudyPlans();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+      row.append(main, del);
+      list.appendChild(row);
+    });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+if ($('studyForm')) {
+  $('studyForm').onsubmit = async e => {
+    e.preventDefault();
+    const btn = $('stSaveBtn');
+    btn.disabled = true;
+    try {
+      const payload = {
+        title: $('stTitle').value.trim(),
+        hour: Number($('stHour').value),
+        minute: Number($('stMinute').value),
+        meridiem: $('stMeridiem').value,
+        schedule_type: $('stType').value,
+      };
+      const d = await api('/api/study-planner', 'POST', payload);
+      $('stTitle').value = '';
+      toast(`Saved! Reminder set for ${d.plan.reminder_12h} (5 min before ${d.plan.time_12h}).`, 'success');
+      loadStudyPlans();
+    } catch (err) {
+      toast(err.message, 'error');
+      if (err.data && err.data.upgrade_required) switchView('billing');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function loadScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.appendChild(s);
+  });
+}
+
+async function showSystemNotification(title, body, tag = 'pandaox-study-reminder') {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  const opts = {
+    body,
+    icon: '/assets/icon-192.png',
+    badge: '/assets/icon-192.png',
+    requireInteraction: true,
+    tag,
+    renotify: true,
+    data: { url: '/' },
+  };
+  try {
+    const reg = S.swReg || ('serviceWorker' in navigator ? await navigator.serviceWorker.ready : null);
+    if (reg && typeof reg.showNotification === 'function') {
+      await reg.showNotification(title, opts);
+      return true;
+    }
+  } catch { /* fall back below */ }
+  try {
+    const n = new Notification(title, opts);
+    n.onclick = () => {
+      window.focus();
+      switchView('study');
+      n.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function registerPwaServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    S.swReg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data && e.data.type === 'open-study-planner' && S.token) switchView('study');
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+function isStandaloneApp() {
+  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    || window.navigator.standalone === true;
+}
+
+function syncInstallButton() {
+  const btn = $('installAppBtn');
+  const badge = $('pwaInstallBadge');
+  const desc = $('pwaInstallDesc');
+  if (!btn || !badge || !desc) return;
+  if (isStandaloneApp()) {
+    badge.textContent = '✓ Installed';
+    badge.className = 'pill good';
+    btn.textContent = 'App Already Installed';
+    btn.disabled = true;
+    desc.textContent = 'You are running PANDAOX as an installed app on this device.';
+  } else if (S.deferredInstallPrompt) {
+    badge.textContent = 'Ready to Install';
+    badge.className = 'pill good';
+    btn.textContent = 'Install App';
+    btn.disabled = false;
+    desc.textContent = 'Add PANDAOX directly to your phone home screen or laptop dock with one tap.';
+  } else {
+    badge.textContent = 'Web App';
+    badge.className = 'pill';
+    btn.textContent = 'Install App';
+    btn.disabled = false;
+    desc.textContent = 'Install PANDAOX on your mobile home screen or laptop dock to use it like a native app.';
+  }
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  S.deferredInstallPrompt = e;
+  syncInstallButton();
+});
+
+window.addEventListener('appinstalled', () => {
+  S.deferredInstallPrompt = null;
+  syncInstallButton();
+  toast('PANDAOX app installed successfully!', 'success');
+});
+
+async function handleInstallApp() {
+  if (isStandaloneApp()) {
+    toast('PANDAOX is already installed on this device.', 'info');
+    return;
+  }
+  if (S.deferredInstallPrompt) {
+    S.deferredInstallPrompt.prompt();
+    const { outcome } = await S.deferredInstallPrompt.userChoice;
+    S.deferredInstallPrompt = null;
+    syncInstallButton();
+    if (outcome === 'accepted') toast('Installing PANDAOX to your device…', 'success');
+    return;
+  }
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const message = isIOS
+    ? 'In Safari on iPhone/iPad: tap the Share button (□↑) at the bottom, then choose "Add to Home Screen".'
+    : 'In Chrome/Edge: open the browser menu (⋮) in the top-right corner and select "Install PANDAOX" or "Add to Home screen".';
+  await confirmModal({
+    title: 'Install PANDAOX App',
+    message,
+    confirmText: 'Got it',
+    cancelText: 'Close',
+  });
+}
+if ($('installAppBtn')) $('installAppBtn').onclick = handleInstallApp;
+
+async function enableStudyNotifications() {
+  if (typeof Notification === 'undefined') {
+    toast('This browser does not support desktop notifications. In-app reminders will still appear!', 'info');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    toast('Notification permission was denied. Allow notifications in your browser settings to receive alerts.', 'error');
+    return;
+  }
+  $('enablePushBtn').textContent = 'Notifications Enabled';
+
+  await showSystemNotification(
+    'PANDAOX Study Alerts Active',
+    'You will get a notification 5 minutes before every scheduled study session.',
+    'pandaox-study-welcome'
+  );
+
+  // Dynamically load Firebase config from backend (.env) — zero keys hardcoded in frontend!
+  try {
+    const fcfg = await api('/api/firebase-config');
+    if (fcfg.enabled && fcfg.fcm_ready && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js');
+      if (!window.firebase.apps.length) window.firebase.initializeApp(fcfg.config);
+      const messaging = window.firebase.messaging();
+      const token = await messaging.getToken({ vapidKey: fcfg.vapid_key, serviceWorkerRegistration: reg });
+      if (token) {
+        await api('/api/study-planner/fcm-token', 'POST', { token });
+        toast('Firebase push notifications enabled for this device!', 'success');
+        loadStudyPlans();
+        return;
+      }
+    }
+  } catch {
+    // Live OS notifications via /sw.js still work cleanly
+  }
+  toast('Study reminders enabled! You will be alerted 5 minutes before every session.', 'success');
+  loadStudyPlans();
+}
+if ($('enablePushBtn')) $('enablePushBtn').onclick = enableStudyNotifications;
+
+if ($('testNotifyBtn')) {
+  $('testNotifyBtn').onclick = async () => {
+    if (typeof Notification === 'undefined') {
+      toast('Notifications are not supported in this browser.', 'error');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        toast('Please allow notifications in your browser to test OS alerts.', 'error');
+        return;
+      }
+    }
+    const ok = await showSystemNotification(
+      'PANDAOX Study Reminder',
+      'Your study time scheduled on time: 7:00 PM — Sample Session (starts in 5 min!)',
+      'pandaox-study-test'
+    );
+    toast(
+      ok ? 'Test notification sent! Check your PC/laptop notification banner.' : 'Could not display system notification — check OS Do Not Disturb / browser settings.',
+      ok ? 'success' : 'error'
+    );
+  };
+}
+
+async function checkStudyReminders() {
+  if (!S.token) return;
+  try {
+    const d = await api('/api/study-planner/check-reminders', 'POST');
+    for (const r of (d.reminders || [])) {
+      toast(r.body, 'info');
+      await showSystemNotification(r.title, r.body, 'pandaox-study-' + r.id);
+    }
+  } catch {
+    // Non-critical background poll
+  }
+}
+
+function startStudyReminderPoller() {
+  if (S.studyTimer) clearInterval(S.studyTimer);
+  checkStudyReminders();
+  S.studyTimer = setInterval(checkStudyReminders, 20000);
 }
 
 /* ---------- Billing & Plans ---------- */
@@ -960,8 +1316,56 @@ function normalizeHref(raw) {
 }
 
 function render(md) {
+  let source = String(md || '');
+
+  // Protect code blocks and inline code so math regex never touches code.
+  const codeStore = [];
+  source = source.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, match => {
+    const token = `PANDAOXCODE${codeStore.length}TOKEN`;
+    codeStore.push(match);
+    return token;
+  });
+
+  // Extract display & inline LaTeX math BEFORE marked.parse mangles backslashes/underscores.
+  const mathStore = [];
+  const stashMath = (expr, display) => {
+    const token = `PANDAOXMATH${mathStore.length}TOKEN`;
+    mathStore.push({ expr: expr.trim(), display });
+    return token;
+  };
+  source = source.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => stashMath(e, true));
+  source = source.replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => stashMath(e, true));
+  source = source.replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => stashMath(e, false));
+  // Inline $...$ (closing $ must follow a non-space char, so prices like "$5 and $10" stay untouched)
+  source = source.replace(/(^|[^\\$])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/g, (full, prefix, e) => {
+    return prefix + stashMath(e, false);
+  });
+
+  // Restore code tokens before Markdown parsing
+  source = source.replace(/PANDAOXCODE(\d+)TOKEN/g, (_, i) => codeStore[Number(i)]);
+
   const wrap = document.createElement('div');
-  wrap.innerHTML = DOMPurify.sanitize(marked.parse(md || ''), { ADD_ATTR: ['target', 'rel'] });
+  wrap.innerHTML = DOMPurify.sanitize(marked.parse(source), { ADD_ATTR: ['target', 'rel'] });
+
+  // Render stashed math tokens cleanly via KaTeX
+  if (mathStore.length) {
+    wrap.innerHTML = wrap.innerHTML.replace(/PANDAOXMATH(\d+)TOKEN/g, (_, i) => {
+      const item = mathStore[Number(i)];
+      if (!item) return '';
+      if (window.katex && typeof window.katex.renderToString === 'function') {
+        try {
+          return window.katex.renderToString(item.expr, {
+            displayMode: item.display,
+            throwOnError: false,
+            strict: false,
+          });
+        } catch {
+          return escapeHtml(item.expr);
+        }
+      }
+      return escapeHtml(item.expr);
+    });
+  }
 
   // Force all links to have valid absolute URLs and open safely in a new tab
   wrap.querySelectorAll('a').forEach(a => {
@@ -1237,14 +1641,55 @@ function closeSidebar() { $('sidebar').classList.remove('open'); $('scrim').clas
 $('menuBtn').onclick = () => { $('sidebar').classList.add('open'); $('scrim').classList.add('show'); };
 $('scrim').onclick = closeSidebar;
 
+/* ---------- Initial Logo Construction Intro (4s, preloads DB + Google OAuth) ---------- */
+function runLogoIntro(readyPromise) {
+  const el = $('logoIntro');
+  const skipBtn = $('logoIntroSkip');
+  if (!el) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) {
+    el.hidden = true;
+    return;
+  }
+  let closed = false;
+  const closeIntro = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(hardTimer);
+    if (skipBtn) skipBtn.onclick = null;
+    el.classList.add('hide');
+    setTimeout(() => {
+      el.hidden = true;
+      el.remove();
+    }, 580);
+  };
+  if (skipBtn) skipBtn.onclick = closeIntro;
+
+  const minTimer = new Promise(resolve => setTimeout(resolve, 4000));
+  const hardTimer = setTimeout(closeIntro, 5500);
+  Promise.all([minTimer, Promise.resolve(readyPromise).catch(() => {})]).then(closeIntro);
+}
+
 /* ---------- Boot ---------- */
 (async () => {
-  initAuthConfig();
-  if (!S.token) return showAuth();
-  try {
-    const d = await api('/api/auth/me');
-    showApp(d.user);
-  } catch {
-    showAuth();
-  }
+  registerPwaServiceWorker();
+  syncInstallButton();
+  // Preload Google OAuth config, feature flags, and session during the 4s logo construction intro
+  const preload = (async () => {
+    await initAuthConfig();
+    await loadFeatures();
+    if (!S.token) {
+      showAuth();
+      return;
+    }
+    try {
+      const d = await api('/api/auth/me');
+      showApp(d.user);
+    } catch {
+      showAuth();
+    }
+  })();
+
+  runLogoIntro(preload);
+  await preload;
 })();
