@@ -78,7 +78,20 @@ def _send_fcm_push(tokens: list, title: str, body: str) -> int:
             try:
                 msg = messaging.Message(
                     notification=messaging.Notification(title=title, body=body),
-                    data={"title": title, "body": body},
+                    data={"title": title, "body": body, "url": "/"},
+                    webpush=messaging.WebpushConfig(
+                        headers={"Urgency": "high", "TTL": "300"},
+                        notification=messaging.WebpushNotification(
+                            title=title,
+                            body=body,
+                            icon="/assets/icon-192.png",
+                            badge="/assets/icon-192.png",
+                            require_interaction=True,
+                            tag="pandaox-study-reminder",
+                            renotify=True,
+                        ),
+                        fcm_options=messaging.WebpushFCMOptions(link="/"),
+                    ),
                     token=tok,
                 )
                 messaging.send(msg)
@@ -346,6 +359,17 @@ self.addEventListener('notificationclick', (event) => {{
         )
         return jsonify({"ok": True, "message": "Push notifications enabled for this device!"})
 
+    @bp.delete("/api/study-planner/fcm-token")
+    @require_auth
+    def remove_fcm_token():
+        data = request.get_json(silent=True) or {}
+        token = (data.get("token") or "").strip()
+        if token:
+            fcm_col.delete_one({"user_id": g.user["_id"], "token": token})
+        else:
+            fcm_col.delete_many({"user_id": g.user["_id"]})
+        return jsonify({"ok": True, "message": "Push notifications disabled for this device."})
+
     @bp.post("/api/study-planner/check-reminders")
     @require_auth
     def check_reminders():
@@ -398,7 +422,7 @@ self.addEventListener('notificationclick', (event) => {{
                     _background_reminder_tick()
                 except Exception as exc:
                     print(f"[study-worker] error: {exc}")
-                time.sleep(30)
+                time.sleep(10)
 
         t = threading.Thread(target=loop, daemon=True)
         t.start()

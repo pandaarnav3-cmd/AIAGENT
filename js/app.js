@@ -190,8 +190,87 @@ function showApp(user) {
   if ($('rEmail') && !$('rEmail').value) $('rEmail').value = user.email || '';
   loadFeatures().then(() => loadUsage()).then(() => loadChats());
   startStudyReminderPoller();
+  ensureFcmTokenRegistered();
+  armBackButtonGuard();
   switchView('chat');
   newChat();
+}
+
+/* ---------- Mobile Back Button Exit Guard ---------- */
+let _backGuardArmed = false;
+let _allowExit = false;
+
+function armBackButtonGuard() {
+  if (_backGuardArmed) return;
+  try {
+    history.pushState({ pandaoxApp: true }, '', window.location.href);
+    _backGuardArmed = true;
+  } catch { /* ignore */ }
+}
+
+window.addEventListener('popstate', async () => {
+  if (_allowExit || !S.token || $('app').hidden) return;
+
+  // 1. If a custom modal is already open, close it cleanly and stay in app.
+  if (!$('modalOverlay').hidden) {
+    $('modalCancel').click();
+    history.pushState({ pandaoxApp: true }, '', window.location.href);
+    return;
+  }
+  // 2. If the mobile sidebar is open, close it cleanly.
+  if ($('sidebar').classList.contains('open')) {
+    closeSidebar();
+    history.pushState({ pandaoxApp: true }, '', window.location.href);
+    return;
+  }
+  // 3. If on a tool view (Study Planner, Resume, Career, Billing, Settings), return to Chat first.
+  if (S.view !== 'chat') {
+    switchView('chat');
+    history.pushState({ pandaoxApp: true }, '', window.location.href);
+    return;
+  }
+  // 4. On main dashboard, show "Close PANDAOX?" option.
+  history.pushState({ pandaoxApp: true }, '', window.location.href);
+  const shouldClose = await confirmModal({
+    title: 'Close PANDAOX?',
+    message: 'Do you want to exit and close the app?',
+    confirmText: 'Close App',
+    cancelText: 'Stay',
+    danger: true,
+  });
+  if (shouldClose) {
+    _allowExit = true;
+    try { window.close(); } catch { /* ignore */ }
+    setTimeout(() => {
+      if (!window.closed) {
+        history.go(-2);
+        toast('You can now close this tab or app.', 'info');
+        setTimeout(() => { _allowExit = false; }, 1200);
+      }
+    }, 150);
+  }
+});
+
+async function ensureFcmTokenRegistered() {
+  if (!S.token || !isNotificationsEnabled() || !('serviceWorker' in navigator)) return { fcmReady: false, serverPushReady: false };
+  try {
+    const fcfg = await api('/api/firebase-config');
+    if (fcfg.enabled && fcfg.fcm_ready) {
+      const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js');
+      if (!window.firebase.apps.length) window.firebase.initializeApp(fcfg.config);
+      const messaging = window.firebase.messaging();
+      const token = await messaging.getToken({ vapidKey: fcfg.vapid_key, serviceWorkerRegistration: reg });
+      if (token) {
+        localStorage.setItem('pandaox_fcm_token', token);
+        await api('/api/study-planner/fcm-token', 'POST', { token });
+      }
+    }
+    return { fcmReady: !!fcfg.fcm_ready, serverPushReady: !!fcfg.server_push_ready };
+  } catch {
+    return { fcmReady: false, serverPushReady: false };
+  }
 }
 
 function clearLocalSession(message) {
@@ -648,7 +727,7 @@ function syncNotifyUI(serverPushReady = false, fcmReady = false) {
     if (serverPushReady && fcmReady) {
       status.textContent = 'Enabled — you will receive home-screen alerts 5 minutes before every session, even when the app is closed.';
     } else {
-      status.textContent = 'Enabled — add FIREBASE_VAPID_KEY & FIREBASE_SERVICE_ACCOUNT_JSON on the server for closed-tab home-screen push alerts.';
+      status.textContent = 'Enabled — you will receive reminders 5 minutes before every session.';
     }
   } else {
     btn.textContent = 'Enable Notifications';
@@ -910,33 +989,12 @@ async function toggleStudyNotifications() {
   }
   localStorage.removeItem('pandaox_notify_disabled');
 
-  let fcmReady = false;
-  let serverPushReady = false;
-  // Dynamically load Firebase config from backend (.env) — zero keys hardcoded in frontend!
-  try {
-    const fcfg = await api('/api/firebase-config');
-    fcmReady = !!fcfg.fcm_ready;
-    serverPushReady = !!fcfg.server_push_ready;
-    if (fcfg.enabled && fcfg.fcm_ready && 'serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
-      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
-      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js');
-      if (!window.firebase.apps.length) window.firebase.initializeApp(fcfg.config);
-      const messaging = window.firebase.messaging();
-      const token = await messaging.getToken({ vapidKey: fcfg.vapid_key, serviceWorkerRegistration: reg });
-      if (token) {
-        localStorage.setItem('pandaox_fcm_token', token);
-        await api('/api/study-planner/fcm-token', 'POST', { token });
-      }
-    }
-  } catch {
-    // Keep live OS notifications active if FCM token registration fails
-  }
+  const { fcmReady, serverPushReady } = await ensureFcmTokenRegistered();
   syncNotifyUI(serverPushReady, fcmReady);
   toast(
     serverPushReady && fcmReady
       ? 'Background home-screen notifications enabled!'
-      : 'Notifications enabled (add VAPID key & Service Account on server for closed-tab alerts).',
+      : 'Notifications enabled!',
     'success'
   );
   loadStudyPlans();

@@ -6,3 +6,4 @@ python-dotenv>=1.0
 PyJWT>=2.8
 requests>=2.31
 gunicorn>=22.0,<24.0
+firebase-admin>=6.5,<7.0
