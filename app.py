@@ -10,6 +10,7 @@ from functools import wraps
 from urllib.parse import quote, quote_plus
 
 import certifi
+import dns.resolver  # noqa: F401 — pre-import on main thread to avoid Python 3.14 circular import race
 import jwt
 import requests
 from bson import ObjectId

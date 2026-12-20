@@ -1735,18 +1735,30 @@ function runLogoIntro(readyPromise) {
 (async () => {
   registerPwaServiceWorker();
   syncInstallButton();
+  let viewShown = false;
+  const ensureVisibleView = () => {
+    if (viewShown) return;
+    if ($('app').hidden && $('auth').hidden) showAuth();
+  };
+  const fallbackShowTimer = setTimeout(ensureVisibleView, 4200);
+
   // Preload Google OAuth config, feature flags, and session during the 4s logo construction intro
   const preload = (async () => {
-    await initAuthConfig();
-    await loadFeatures();
+    await Promise.allSettled([initAuthConfig(), loadFeatures()]);
     if (!S.token) {
+      viewShown = true;
+      clearTimeout(fallbackShowTimer);
       showAuth();
       return;
     }
     try {
       const d = await api('/api/auth/me');
+      viewShown = true;
+      clearTimeout(fallbackShowTimer);
       showApp(d.user);
     } catch {
+      viewShown = true;
+      clearTimeout(fallbackShowTimer);
       showAuth();
     }
   })();

@@ -73,25 +73,34 @@ def _send_fcm_push(tokens: list, title: str, body: str) -> int:
             sa_dict = json.loads(raw_sa)
             firebase_admin.initialize_app(credentials.Certificate(sa_dict))
 
+        # WebpushFCMOptions.link requires a full HTTPS URL; relative "/" raises ValueError.
+        public_url = os.environ.get("PUBLIC_APP_URL", "https://aiagent-is2z.onrender.com/").strip()
+        if not public_url.startswith("https://"):
+            public_url = ""
+        icon_url = (public_url.rstrip("/") + "/assets/icon-192.png") if public_url else "/assets/icon-192.png"
+
         sent = 0
         for tok in tokens:
             try:
+                webpush_kwargs = {
+                    "headers": {"Urgency": "high", "TTL": "300"},
+                    "notification": messaging.WebpushNotification(
+                        title=title,
+                        body=body,
+                        icon=icon_url,
+                        badge=icon_url,
+                        require_interaction=True,
+                        tag="pandaox-study-reminder",
+                        renotify=True,
+                    ),
+                }
+                if public_url:
+                    webpush_kwargs["fcm_options"] = messaging.WebpushFCMOptions(link=public_url)
+
                 msg = messaging.Message(
                     notification=messaging.Notification(title=title, body=body),
-                    data={"title": title, "body": body, "url": "/"},
-                    webpush=messaging.WebpushConfig(
-                        headers={"Urgency": "high", "TTL": "300"},
-                        notification=messaging.WebpushNotification(
-                            title=title,
-                            body=body,
-                            icon="/assets/icon-192.png",
-                            badge="/assets/icon-192.png",
-                            require_interaction=True,
-                            tag="pandaox-study-reminder",
-                            renotify=True,
-                        ),
-                        fcm_options=messaging.WebpushFCMOptions(link="/"),
-                    ),
+                    data={"title": title, "body": body, "url": public_url or "/"},
+                    webpush=messaging.WebpushConfig(**webpush_kwargs),
                     token=tok,
                 )
                 messaging.send(msg)
@@ -417,6 +426,8 @@ self.addEventListener('notificationclick', (event) => {{
 
     def start_reminder_worker():
         def loop():
+            # Let the main thread finish startup & MongoDB SRV resolution before first poll.
+            time.sleep(5)
             while True:
                 try:
                     _background_reminder_tick()
