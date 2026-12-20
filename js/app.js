@@ -45,7 +45,7 @@ function toast(message, type = 'info') {
   }, 3800);
 }
 
-function confirmModal({ title, message, confirmText = 'Confirm', cancelText = 'Cancel', danger = false, requireText = '' }) {
+function confirmModal({ title, message, confirmText = 'Confirm', cancelText = 'Cancel', danger = false, requireText = '', onConfirm = null }) {
   return new Promise(resolve => {
     const overlay = $('modalOverlay');
     const titleEl = $('modalTitle');
@@ -87,7 +87,12 @@ function confirmModal({ title, message, confirmText = 'Confirm', cancelText = 'C
       resolve(result);
     };
     const onKey = e => { if (e.key === 'Escape') close(false); };
-    okBtn.onclick = () => close(true);
+    okBtn.onclick = () => {
+      if (typeof onConfirm === 'function') {
+        try { onConfirm(); } catch { /* ignore */ }
+      }
+      close(true);
+    };
     cancelBtn.onclick = () => close(false);
     overlay.onclick = e => { if (e.target === overlay) close(false); };
     document.addEventListener('keydown', onKey);
@@ -230,24 +235,36 @@ window.addEventListener('popstate', async () => {
     return;
   }
   // 4. On main dashboard, show "Close PANDAOX?" option.
-  history.pushState({ pandaoxApp: true }, '', window.location.href);
+  // Do NOT push a new history guard before asking, so Close App cleanly exits instead of looping.
+  let closedSync = false;
   const shouldClose = await confirmModal({
     title: 'Close PANDAOX?',
     message: 'Do you want to exit and close the app?',
     confirmText: 'Close App',
     cancelText: 'Stay',
     danger: true,
+    onConfirm: () => {
+      _allowExit = true;
+      try {
+        window.close();
+        closedSync = !!window.closed;
+      } catch { /* ignore */ }
+    },
   });
   if (shouldClose) {
-    _allowExit = true;
-    try { window.close(); } catch { /* ignore */ }
     setTimeout(() => {
-      if (!window.closed) {
-        history.go(-2);
-        toast('You can now close this tab or app.', 'info');
-        setTimeout(() => { _allowExit = false; }, 1200);
-      }
-    }, 150);
+      if (closedSync || window.closed) return;
+      try {
+        if (history.length > 1) {
+          history.back();
+        }
+      } catch { /* ignore */ }
+      // Keep _allowExit = true so a single Back press exits if the browser blocks closing the root window.
+      toast('Press Back once more or swipe up to close PANDAOX.', 'info');
+    }, 120);
+  } else {
+    // User chose Stay — re-arm the back-button guard.
+    history.pushState({ pandaoxApp: true }, '', window.location.href);
   }
 });
 
@@ -853,15 +870,46 @@ function loadScriptOnce(src) {
   });
 }
 
+function playReminderChime() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    [
+      { freq: 659.25, start: 0, dur: 0.22 },
+      { freq: 880, start: 0.2, dur: 0.32 },
+    ].forEach(note => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + note.start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    });
+    setTimeout(() => { try { ctx.close(); } catch { /* ignore */ } }, 1000);
+  } catch { /* ignore audio errors */ }
+}
+
 async function showSystemNotification(title, body, tag = 'pandaox-study-reminder') {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  const uniqueTag = `${tag}-${Date.now()}`;
   const opts = {
     body,
     icon: '/assets/icon-192.png',
     badge: '/assets/icon-192.png',
     requireInteraction: true,
-    tag,
+    silent: false,
+    vibrate: [250, 120, 250, 120, 400],
+    tag: uniqueTag,
     renotify: true,
+    timestamp: Date.now(),
     data: { url: '/' },
   };
   try {
@@ -1007,6 +1055,7 @@ async function checkStudyReminders() {
     const d = await api('/api/study-planner/check-reminders', 'POST');
     for (const r of (d.reminders || [])) {
       toast(r.body, 'info');
+      playReminderChime();
       await showSystemNotification(r.title, r.body, 'pandaox-study-' + r.id);
     }
   } catch {

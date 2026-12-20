@@ -80,6 +80,8 @@ def _send_fcm_push(tokens: list, title: str, body: str) -> int:
         icon_url = (public_url.rstrip("/") + "/assets/icon-192.png") if public_url else "/assets/icon-192.png"
 
         sent = 0
+        now_ms = int(time.time() * 1000)
+        notif_tag = f"pandaox-study-{now_ms}"
         for tok in tokens:
             try:
                 webpush_kwargs = {
@@ -90,8 +92,11 @@ def _send_fcm_push(tokens: list, title: str, body: str) -> int:
                         icon=icon_url,
                         badge=icon_url,
                         require_interaction=True,
-                        tag="pandaox-study-reminder",
+                        silent=False,
+                        vibrate=[250, 120, 250, 120, 400],
+                        tag=notif_tag,
                         renotify=True,
+                        timestamp_millis=now_ms,
                     ),
                 }
                 if public_url:
@@ -215,8 +220,11 @@ messaging.onBackgroundMessage((payload) => {{
     icon: '/assets/icon-192.png',
     badge: '/assets/icon-192.png',
     requireInteraction: true,
-    tag: 'pandaox-study-reminder',
+    silent: false,
+    vibrate: [250, 120, 250, 120, 400],
+    tag: 'pandaox-study-' + Date.now(),
     renotify: true,
+    timestamp: Date.now(),
     data: {{ url: '/' }},
   }});
 }});
