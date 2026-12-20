@@ -630,6 +630,33 @@ function initStudyTimeSelectors() {
   }
 }
 
+function isNotificationsEnabled() {
+  return (
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' &&
+    localStorage.getItem('pandaox_notify_disabled') !== '1'
+  );
+}
+
+function syncNotifyUI(serverPushReady = false, fcmReady = false) {
+  const btn = $('enablePushBtn');
+  const status = $('studyNotifyStatus');
+  if (!btn || !status) return;
+  if (isNotificationsEnabled()) {
+    btn.textContent = 'Disable Notifications';
+    btn.className = 'btn danger';
+    if (serverPushReady && fcmReady) {
+      status.textContent = 'Enabled — you will receive home-screen alerts 5 minutes before every session, even when the app is closed.';
+    } else {
+      status.textContent = 'Enabled — add FIREBASE_VAPID_KEY & FIREBASE_SERVICE_ACCOUNT_JSON on the server for closed-tab home-screen push alerts.';
+    }
+  } else {
+    btn.textContent = 'Enable Notifications';
+    btn.className = 'btn primary';
+    status.textContent = 'Disabled — enable notifications to receive study reminders 5 minutes before each session.';
+  }
+}
+
 async function loadStudyPlans() {
   try {
     const d = await api('/api/study-planner');
@@ -643,12 +670,7 @@ async function loadStudyPlans() {
       note.textContent = 'Today plans are free. All-day Weekly plans require a paid subscription (or Admin bypass).';
     }
 
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      $('enablePushBtn').textContent = 'Notifications Enabled';
-      $('studyNotifyStatus').textContent = d.server_push_ready
-        ? 'Firebase push + live 5-minute reminders are active on this device.'
-        : 'Live 5-minute browser reminders are active on this device (add VAPID key & Service Account on Render for background push when tab is closed).';
-    }
+    syncNotifyUI(!!d.server_push_ready, !!d.fcm_ready);
 
     const list = $('studyList');
     const plans = d.plans || [];
@@ -864,27 +886,37 @@ async function handleInstallApp() {
 }
 if ($('installAppBtn')) $('installAppBtn').onclick = handleInstallApp;
 
-async function enableStudyNotifications() {
+async function toggleStudyNotifications() {
+  if (isNotificationsEnabled()) {
+    localStorage.setItem('pandaox_notify_disabled', '1');
+    const savedTok = localStorage.getItem('pandaox_fcm_token') || '';
+    try {
+      await api('/api/study-planner/fcm-token', 'DELETE', { token: savedTok });
+    } catch { /* ignore */ }
+    localStorage.removeItem('pandaox_fcm_token');
+    syncNotifyUI(false, false);
+    toast('Notifications disabled.', 'info');
+    return;
+  }
+
   if (typeof Notification === 'undefined') {
-    toast('This browser does not support desktop notifications. In-app reminders will still appear!', 'info');
+    toast('This browser does not support OS notifications.', 'error');
     return;
   }
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') {
-    toast('Notification permission was denied. Allow notifications in your browser settings to receive alerts.', 'error');
+    toast('Notification permission was denied. Allow notifications in your browser settings to enable alerts.', 'error');
     return;
   }
-  $('enablePushBtn').textContent = 'Notifications Enabled';
+  localStorage.removeItem('pandaox_notify_disabled');
 
-  await showSystemNotification(
-    'PANDAOX Study Alerts Active',
-    'You will get a notification 5 minutes before every scheduled study session.',
-    'pandaox-study-welcome'
-  );
-
+  let fcmReady = false;
+  let serverPushReady = false;
   // Dynamically load Firebase config from backend (.env) — zero keys hardcoded in frontend!
   try {
     const fcfg = await api('/api/firebase-config');
+    fcmReady = !!fcfg.fcm_ready;
+    serverPushReady = !!fcfg.server_push_ready;
     if (fcfg.enabled && fcfg.fcm_ready && 'serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
       await loadScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
@@ -893,47 +925,26 @@ async function enableStudyNotifications() {
       const messaging = window.firebase.messaging();
       const token = await messaging.getToken({ vapidKey: fcfg.vapid_key, serviceWorkerRegistration: reg });
       if (token) {
+        localStorage.setItem('pandaox_fcm_token', token);
         await api('/api/study-planner/fcm-token', 'POST', { token });
-        toast('Firebase push notifications enabled for this device!', 'success');
-        loadStudyPlans();
-        return;
       }
     }
   } catch {
-    // Live OS notifications via /sw.js still work cleanly
+    // Keep live OS notifications active if FCM token registration fails
   }
-  toast('Study reminders enabled! You will be alerted 5 minutes before every session.', 'success');
+  syncNotifyUI(serverPushReady, fcmReady);
+  toast(
+    serverPushReady && fcmReady
+      ? 'Background home-screen notifications enabled!'
+      : 'Notifications enabled (add VAPID key & Service Account on server for closed-tab alerts).',
+    'success'
+  );
   loadStudyPlans();
 }
-if ($('enablePushBtn')) $('enablePushBtn').onclick = enableStudyNotifications;
-
-if ($('testNotifyBtn')) {
-  $('testNotifyBtn').onclick = async () => {
-    if (typeof Notification === 'undefined') {
-      toast('Notifications are not supported in this browser.', 'error');
-      return;
-    }
-    if (Notification.permission !== 'granted') {
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        toast('Please allow notifications in your browser to test OS alerts.', 'error');
-        return;
-      }
-    }
-    const ok = await showSystemNotification(
-      'PANDAOX Study Reminder',
-      'Your study time scheduled on time: 7:00 PM — Sample Session (starts in 5 min!)',
-      'pandaox-study-test'
-    );
-    toast(
-      ok ? 'Test notification sent! Check your PC/laptop notification banner.' : 'Could not display system notification — check OS Do Not Disturb / browser settings.',
-      ok ? 'success' : 'error'
-    );
-  };
-}
+if ($('enablePushBtn')) $('enablePushBtn').onclick = toggleStudyNotifications;
 
 async function checkStudyReminders() {
-  if (!S.token) return;
+  if (!S.token || !isNotificationsEnabled()) return;
   try {
     const d = await api('/api/study-planner/check-reminders', 'POST');
     for (const r of (d.reminders || [])) {
@@ -1644,26 +1655,18 @@ $('scrim').onclick = closeSidebar;
 /* ---------- Initial Logo Construction Intro (4s, preloads DB + Google OAuth) ---------- */
 function runLogoIntro(readyPromise) {
   const el = $('logoIntro');
-  const skipBtn = $('logoIntroSkip');
   if (!el) return;
-  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduced) {
-    el.hidden = true;
-    return;
-  }
   let closed = false;
   const closeIntro = () => {
     if (closed) return;
     closed = true;
     clearTimeout(hardTimer);
-    if (skipBtn) skipBtn.onclick = null;
     el.classList.add('hide');
     setTimeout(() => {
       el.hidden = true;
       el.remove();
     }, 580);
   };
-  if (skipBtn) skipBtn.onclick = closeIntro;
 
   const minTimer = new Promise(resolve => setTimeout(resolve, 4000));
   const hardTimer = setTimeout(closeIntro, 5500);
