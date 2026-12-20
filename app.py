@@ -22,6 +22,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from admin_features import create_feature_blueprint
+from ai_studio import create_ai_studio_blueprint
 from study_planner import create_study_planner_blueprint
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -140,6 +141,7 @@ def ensure_indexes():
             chats_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
             _feature_helpers["ensure_feature_indexes_and_seed"]()
             _study_helpers["ensure_study_indexes"]()
+            _studio_helpers["ensure_studio_indexes"]()
             _indexes_ready = True
         except PyMongoError as exc:
             print(f"Warning: could not ensure MongoDB indexes: {exc}")
@@ -767,6 +769,16 @@ def google_auth():
         users_col.update_one({"_id": user["_id"]}, {"$set": updates})
         user.update(updates)
     else:
+        s_pol = _feature_helpers["get_settings"]()
+        if bool(s_pol.get("require_policy_acceptance", True)) and not bool(data.get("accepted_policies", False)):
+            return jsonify(
+                {
+                    "requires_policy_acceptance": True,
+                    "error": "Please read and accept both the Privacy Policy and Terms & Policies to create your account.",
+                    "privacy_policy": s_pol.get("privacy_policy", ""),
+                    "terms_policy": s_pol.get("terms_policy", ""),
+                }
+            ), 428
         user_doc = {
             "name": name,
             "email": email,
@@ -779,6 +791,7 @@ def google_auth():
             "plan_slug": "free",
             "payment_status": "free",
             "daily_limit_override": None,
+            "policies_accepted_at": now if data.get("accepted_policies") else None,
             "last_login_at": now,
             "last_active_at": now,
             "created_at": now,
@@ -819,6 +832,17 @@ def register():
             return jsonify({"error": "This email is already registered with Google Sign-In (no password required). Please click Continue with Google."}), 409
         return jsonify({"error": "This email is already registered. Each email can only be registered once."}), 409
 
+    s_pol = _feature_helpers["get_settings"]()
+    if bool(s_pol.get("require_policy_acceptance", True)) and not bool(data.get("accepted_policies", False)):
+        return jsonify(
+            {
+                "requires_policy_acceptance": True,
+                "error": "Please read and accept both the Privacy Policy and Terms & Policies to create your account.",
+                "privacy_policy": s_pol.get("privacy_policy", ""),
+                "terms_policy": s_pol.get("terms_policy", ""),
+            }
+        ), 428
+
     now = utc_now()
     user_doc = {
         "name": name,
@@ -831,6 +855,7 @@ def register():
         "plan_slug": "free",
         "payment_status": "free",
         "daily_limit_override": None,
+        "policies_accepted_at": now if data.get("accepted_policies") else None,
         "last_login_at": now,
         "last_active_at": now,
         "created_at": now,
@@ -902,6 +927,7 @@ def delete_own_account():
     if not deleted:
         return jsonify({"error": "Account not found."}), 404
     _study_helpers["delete_user_study_data"](g.user["_id"])
+    _studio_helpers["delete_user_studio_data"](g.user["_id"])
     return jsonify({"ok": True, "message": "Your account and all saved data have been permanently deleted."})
 
 
@@ -1208,6 +1234,19 @@ _study_bp, _study_helpers = create_study_planner_blueprint(
 )
 app.register_blueprint(_study_bp)
 _study_helpers["start_reminder_worker"]()
+
+# Register AI Studio blueprint (AI PPT Maker, AI Docs Maker, AI Translator, Q&A -> DOCX/PDF Converter)
+_studio_bp, _studio_helpers = create_ai_studio_blueprint(
+    db=db,
+    users_col=users_col,
+    require_auth=require_auth,
+    generate_reply=generate_reply,
+    parse_object_id=parse_object_id,
+    get_settings=_feature_helpers["get_settings"],
+    get_plan_map=_feature_helpers["get_plan_map"],
+    call_image_fn=_call_pollinations_image,
+)
+app.register_blueprint(_studio_bp)
 
 
 # ---------- Static frontend ----------

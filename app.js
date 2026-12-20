@@ -387,6 +387,60 @@ function finishAuth(data) {
   showApp(data.user);
 }
 
+/* ---------- Full-Screen Privacy Policy & Terms Gate ---------- */
+function openPolicyModal({ privacyPolicy = '', termsPolicy = '', viewOnly = false } = {}) {
+  return new Promise(resolve => {
+    const overlay = $('policyOverlay');
+    const pText = $('policyPrivacyText');
+    const tText = $('policyTermsText');
+    const checks = $('policyCheckSection');
+    const chkP = $('chkPrivacy');
+    const chkT = $('chkTerms');
+    const okBtn = $('policyAcceptBtn');
+    const cancelBtn = $('policyCancelBtn');
+    const sub = $('policySubtitle');
+
+    pText.textContent = privacyPolicy || (S.features && S.features.privacy_policy) || 'We respect your privacy and protect your account data.';
+    tText.textContent = termsPolicy || (S.features && S.features.terms_policy) || 'Use PANDAOX responsibly and follow all applicable rules and plan limits.';
+    chkP.checked = false;
+    chkT.checked = false;
+
+    if (viewOnly) {
+      sub.textContent = 'Current PANDAOX Privacy Policy and Terms & Policies set by the administrator.';
+      checks.hidden = true;
+      okBtn.hidden = true;
+      cancelBtn.textContent = 'Close';
+    } else {
+      sub.textContent = 'Please read and accept both boxes below to create your PANDAOX account.';
+      checks.hidden = false;
+      okBtn.hidden = false;
+      okBtn.disabled = true;
+      okBtn.textContent = 'Accept & Create Account';
+      cancelBtn.textContent = 'Cancel';
+    }
+
+    const syncOk = () => { okBtn.disabled = !(chkP.checked && chkT.checked); };
+    chkP.onchange = syncOk;
+    chkT.onchange = syncOk;
+
+    const finish = accepted => {
+      overlay.hidden = true;
+      chkP.onchange = null;
+      chkT.onchange = null;
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      resolve(accepted);
+    };
+    okBtn.onclick = () => { if (chkP.checked && chkT.checked) finish(true); };
+    cancelBtn.onclick = () => finish(false);
+    overlay.hidden = false;
+  });
+}
+
+if ($('viewPoliciesBtn')) {
+  $('viewPoliciesBtn').onclick = () => openPolicyModal({ viewOnly: true });
+}
+
 async function handleGoogleAccessToken(tokenResponse) {
   $('authErr').textContent = '';
   if (!tokenResponse || tokenResponse.error) {
@@ -399,6 +453,26 @@ async function handleGoogleAccessToken(tokenResponse) {
     const d = await api('/api/auth/google', 'POST', { access_token: tokenResponse.access_token });
     finishAuth(d);
   } catch (err) {
+    if (err.status === 428 && err.data && err.data.requires_policy_acceptance) {
+      const accepted = await openPolicyModal({
+        privacyPolicy: err.data.privacy_policy,
+        termsPolicy: err.data.terms_policy,
+      });
+      if (!accepted) {
+        $('authErr').textContent = 'Account creation cancelled — you must accept both Privacy Policy and Terms & Policies.';
+        return;
+      }
+      try {
+        const d2 = await api('/api/auth/google', 'POST', {
+          access_token: tokenResponse.access_token,
+          accepted_policies: true,
+        });
+        finishAuth(d2);
+      } catch (err2) {
+        $('authErr').textContent = err2.message;
+      }
+      return;
+    }
     $('authErr').textContent = err.message;
   }
 }
@@ -484,7 +558,18 @@ $('authForm').onsubmit = async e => {
       if (!email || !email.includes('@')) throw new Error('Please enter a valid email address.');
       if (!name) throw new Error('Please enter your name.');
       if (password.length < 8) throw new Error('Password must be at least 8 characters.');
-      const d = await api('/api/auth/register', 'POST', { name, email, password });
+
+      let acceptedPolicies = false;
+      if (!S.features || S.features.require_policy_acceptance !== false) {
+        acceptedPolicies = await openPolicyModal({
+          privacyPolicy: S.features && S.features.privacy_policy,
+          termsPolicy: S.features && S.features.terms_policy,
+        });
+        if (!acceptedPolicies) {
+          throw new Error('Please accept both Privacy Policy and Terms & Policies to create your account.');
+        }
+      }
+      const d = await api('/api/auth/register', 'POST', { name, email, password, accepted_policies: acceptedPolicies });
       finishAuth(d);
     }
   } catch (err) {
@@ -513,24 +598,137 @@ async function deleteAccount() {
 }
 $('deleteAccountBtn').onclick = deleteAccount;
 
-/* ---------- View Switching & Admin-Controlled Features ---------- */
+/* ---------- View Switching, Maintenance Overlay & 2s Real-Time Sync ---------- */
+function applyFeatureFlags(f) {
+  if (!f) return;
+  S.features = f;
+  $('navCareer').hidden = !f.career_advisor_enabled;
+  $('navResume').hidden = !f.resume_enabled;
+  $('navBilling').hidden = !f.billing_enabled;
+  if ($('navStudy')) $('navStudy').hidden = !f.study_planner_enabled;
+  if ($('navPpt')) $('navPpt').hidden = f.ppt_maker_enabled === false;
+  if ($('navDocs')) $('navDocs').hidden = f.docs_maker_enabled === false;
+  $('featureNav').hidden =
+    !f.career_advisor_enabled &&
+    !f.resume_enabled &&
+    !f.billing_enabled &&
+    !f.study_planner_enabled &&
+    f.ppt_maker_enabled === false &&
+    f.docs_maker_enabled === false;
+  if (S.view === 'ppt' && f.ppt_maker_enabled === false) switchView('chat');
+  if (S.view === 'docs' && f.docs_maker_enabled === false) switchView('chat');
+  if (S.view === 'study' && !f.study_planner_enabled) switchView('chat');
+  if (S.view === 'career' && !f.career_advisor_enabled) switchView('chat');
+  if (S.view === 'resume' && !f.resume_enabled) switchView('chat');
+  if (S.view === 'billing' && !f.billing_enabled) switchView('chat');
+  if ($('convertChatQaBtn')) $('convertChatQaBtn').hidden = f.qa_convert_enabled === false || S.view !== 'chat' || !document.querySelector('#messages article.msg.assistant');
+
+  const overlay = $('maintenanceOverlay');
+  const msgEl = $('maintenanceMessage');
+  if (overlay) {
+    const isMaint = !!f.maintenance_mode;
+    overlay.hidden = !isMaint;
+    if (msgEl && f.maintenance_message) {
+      msgEl.textContent = f.maintenance_message;
+    }
+  }
+}
+
 async function loadFeatures() {
   try {
     const f = await api('/api/features');
-    S.features = f;
-    $('navCareer').hidden = !f.career_advisor_enabled;
-    $('navResume').hidden = !f.resume_enabled;
-    $('navBilling').hidden = !f.billing_enabled;
-    if ($('navStudy')) $('navStudy').hidden = !f.study_planner_enabled;
-    $('featureNav').hidden = !f.career_advisor_enabled && !f.resume_enabled && !f.billing_enabled && !f.study_planner_enabled;
-    if (S.view === 'study' && !f.study_planner_enabled) switchView('chat');
-    if (S.view === 'career' && !f.career_advisor_enabled) switchView('chat');
-    if (S.view === 'resume' && !f.resume_enabled) switchView('chat');
-    if (S.view === 'billing' && !f.billing_enabled) switchView('chat');
+    applyFeatureFlags(f);
   } catch {
     // Non-critical
   }
 }
+
+let _syncTimer = null;
+let _syncBusy = false;
+let _lastUserChatsStamp = '';
+let _lastUserStudyStamp = '';
+let _lastBillingNotice = '';
+
+async function realtimeSyncTick() {
+  if (_syncBusy || document.visibilityState === 'hidden') return;
+  _syncBusy = true;
+  try {
+    const d = await api('/api/sync');
+    applyFeatureFlags(d);
+
+    if (d.session_revoked && S.token) {
+      clearLocalSession(d.revoked_reason || 'Your session has ended. Please sign in again.');
+      return;
+    }
+
+    if (d.user_sync && S.token && !$('app').hidden) {
+      const u = d.user_sync;
+      let userChanged = false;
+      if (S.user) {
+        if (u.name && S.user.name !== u.name) {
+          S.user.name = u.name;
+          if ($('userName')) $('userName').textContent = u.name;
+          userChanged = true;
+        }
+        if (S.user.plan_slug !== u.plan_slug || S.user.payment_status !== u.payment_status || S.user.is_unlimited !== u.is_unlimited || S.user.study_weekly_bypass !== u.study_weekly_bypass) {
+          S.user.plan_slug = u.plan_slug;
+          S.user.payment_status = u.payment_status;
+          S.user.is_unlimited = u.is_unlimited;
+          S.user.study_weekly_bypass = u.study_weekly_bypass;
+          userChanged = true;
+        }
+      }
+
+      const limitChanged = (S.isUnlimited !== !!u.is_unlimited) || (S.dailyLimit !== u.daily_limit) || (S.usedToday !== u.used_today);
+      if (limitChanged) {
+        renderUsageBar(u.used_today, u.daily_limit, !!u.is_unlimited);
+      }
+      if ((userChanged || _lastBillingNotice !== (d.billing_notice || '')) && S.view === 'billing') {
+        loadBilling();
+      }
+      _lastBillingNotice = d.billing_notice || '';
+
+      if (userChanged && S.view === 'settings') {
+        loadSettingsView();
+      }
+
+      const chatsStamp = `${u.chats_count}|${u.chats_updated_at || ''}|${u.active_chat_msgs || 0}`;
+      if (_lastUserChatsStamp && _lastUserChatsStamp !== chatsStamp && !S.busy) {
+        await loadChats();
+        if (S.chatId && S.view === 'chat') {
+          try { await openChat(S.chatId); } catch { /* deleted on another device */ }
+        }
+      }
+      _lastUserChatsStamp = chatsStamp;
+
+      const studyStamp = `${u.study_count}|${u.study_stamp || ''}`;
+      if ((_lastUserStudyStamp && _lastUserStudyStamp !== studyStamp) || (userChanged && S.view === 'study')) {
+        if (S.view === 'study') loadStudyPlans();
+      }
+      _lastUserStudyStamp = studyStamp;
+
+      if (typeof window.refreshStudioQuotas === 'function' && (S.view === 'ppt' || S.view === 'docs' || S.view === 'career')) {
+        if (userChanged || d.version !== S._lastStudioSyncVer) {
+          window.refreshStudioQuotas();
+        }
+      }
+      S._lastStudioSyncVer = d.version;
+    }
+  } catch {
+    // Silent retry on next 1.5s tick
+  } finally {
+    _syncBusy = false;
+  }
+}
+
+function startRealtimeSync() {
+  if (_syncTimer) clearInterval(_syncTimer);
+  _syncTimer = setInterval(realtimeSyncTick, 1500);
+}
+window.addEventListener('focus', () => realtimeSyncTick());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') realtimeSyncTick();
+});
 
 function syncComposerState() {
   const sendBtn = $('send');
@@ -606,7 +804,12 @@ function switchView(view) {
   $('panelResume').hidden = view !== 'resume';
   $('panelCareer').hidden = view !== 'career';
   if ($('panelStudy')) $('panelStudy').hidden = view !== 'study';
+  if ($('panelPpt')) $('panelPpt').hidden = view !== 'ppt';
+  if ($('panelDocs')) $('panelDocs').hidden = view !== 'docs';
   $('panelSettings').hidden = view !== 'settings';
+  if ($('convertChatQaBtn')) {
+    $('convertChatQaBtn').hidden = !isChat || (S.features && S.features.qa_convert_enabled === false) || !document.querySelector('#messages article.msg.assistant');
+  }
 
   document.querySelectorAll('.feature-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   if ($('openSettingsBtn')) $('openSettingsBtn').classList.toggle('active', view === 'settings');
@@ -614,6 +817,12 @@ function switchView(view) {
   if (view === 'billing') {
     $('chatTitle').textContent = 'Billing & Plans';
     loadBilling();
+  } else if (view === 'ppt') {
+    $('chatTitle').textContent = 'AI PPT Maker';
+    if (window.initPptView) window.initPptView();
+  } else if (view === 'docs') {
+    $('chatTitle').textContent = 'AI Docs Maker';
+    if (window.initDocsView) window.initDocsView();
   } else if (view === 'resume') {
     $('chatTitle').textContent = 'Create Your Resume';
     loadResumes();
@@ -1228,89 +1437,98 @@ $('rPrintBtn').onclick = () => {
   win.print();
 };
 
-/* ---------- Smart Career Path Knowledge Advisor ---------- */
+/* ---------- Smart Career Path Knowledge Advisor (AI-generated, Admin controls limit) ---------- */
 async function loadCareers() {
-  try {
-    const d = await api('/api/careers');
-    S.careers = d.careers || [];
-    const sel = $('cRoleSelect');
-    sel.innerHTML = '<option value="">— Choose a career path —</option>';
-    S.careers.forEach(c => {
-      const opt = document.createElement('option');
-      opt.value = c.id;
-      opt.textContent = `${c.title} (${c.category})`;
-      sel.appendChild(opt);
-    });
-    renderCareerSkillPicker();
-  } catch (err) {
-    toast(err.message, 'error');
+  if (typeof window.refreshStudioQuotas === 'function') {
+    window.refreshStudioQuotas();
   }
 }
 
-function renderCareerSkillPicker() {
-  const role = S.careers.find(c => c.id === $('cRoleSelect').value);
-  S.selectedSkills.clear();
-  if (!role) {
-    $('cRoleDesc').textContent = '';
-    $('cSkillPickerWrap').hidden = true;
-    return;
-  }
-  $('cRoleDesc').textContent = role.description || '';
-  const wrap = $('cSkillPicker');
-  wrap.innerHTML = '';
-  (role.skills || []).forEach(skill => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'skill-chip';
-    chip.textContent = skill;
-    chip.onclick = () => {
-      if (S.selectedSkills.has(skill)) {
-        S.selectedSkills.delete(skill);
-        chip.classList.remove('selected');
-      } else {
-        S.selectedSkills.add(skill);
-        chip.classList.add('selected');
-      }
-    };
-    wrap.appendChild(chip);
-  });
-  $('cSkillPickerWrap').hidden = !(role.skills || []).length;
-}
-$('cRoleSelect').onchange = renderCareerSkillPicker;
+document.querySelectorAll('#cRoleSuggestions .skill-chip').forEach(btn => {
+  btn.onclick = () => {
+    $('cCustomRole').value = btn.dataset.role || btn.textContent;
+  };
+});
 
 async function runCareerAnalysis(generateRoadmap) {
-  const careerId = $('cRoleSelect').value;
   const customRole = $('cCustomRole').value.trim();
-  if (!careerId && !customRole) {
-    toast('Please choose a career role or enter a custom role.', 'error');
+  if (!customRole) {
+    toast('Please enter your target career role (e.g., Data Scientist, Cloud Engineer).', 'error');
     return;
   }
-  const extra = $('cExtraSkills').value.split(',').map(s => s.trim()).filter(Boolean);
-  const skills = Array.from(new Set([...S.selectedSkills, ...extra]));
+  const skills = $('cExtraSkills').value.split(',').map(s => s.trim()).filter(Boolean);
   const btn = generateRoadmap ? $('cAiPlanBtn') : $('cAnalyzeBtn');
   const origText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = generateRoadmap ? 'Building roadmap…' : 'Analyzing…';
+  btn.textContent = generateRoadmap ? 'Building roadmap…' : 'Analyzing role & skills…';
 
   try {
     const d = await api('/api/careers/analyze', 'POST', {
-      career_id: careerId,
       custom_role: customRole,
       skills,
       generate_roadmap: generateRoadmap,
     });
+    if (typeof window.refreshStudioQuotas === 'function') window.refreshStudioQuotas();
     const out = $('cResult');
     out.hidden = false;
     out.innerHTML = '';
 
+    const exportCareerDoc = async fmt => {
+      const btnId = fmt === 'pdf' ? 'cExportPdfBtn' : 'cExportDocxBtn';
+      const ebtn = $(btnId);
+      if (ebtn) ebtn.disabled = true;
+      try {
+        const res = await fetch(API_BASE + '/api/studio/career/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
+          body: JSON.stringify({
+            format: fmt,
+            role_title: d.role_title,
+            category: d.category,
+            description: d.description,
+            required_skills: d.required_skills,
+            matched_skills: d.matched_skills,
+            missing_skills: d.missing_skills,
+            match_percent: d.match_percent,
+            roadmap: d.roadmap,
+            projects: d.projects,
+            ai_roadmap: d.ai_roadmap || '',
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || 'Export failed.');
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(d.role_title || 'Career_Roadmap').replace(/[^a-zA-Z0-9_\- ]+/g, '').trim().replace(/\s+/g, '_')}_Career_Roadmap.${fmt}`;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+        toast(`Exported colorful roadmap as .${fmt.toUpperCase()}!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        if (ebtn) ebtn.disabled = false;
+      }
+    };
+
     const summary = document.createElement('div');
     summary.className = 'card-panel';
     summary.innerHTML = `
-      <div class="match-header">
-        ${d.required_skills.length ? `<div class="match-score">${d.match_percent}%</div>` : ''}
-        <div>
-          <h3 style="margin:0">${escapeHtml(d.role_title)}</h3>
-          <p class="muted small" style="margin:.2rem 0 0">${escapeHtml(d.category || '')} ${d.required_skills.length ? `· ${d.matched_skills.length} of ${d.required_skills.length} core skills matched` : ''}</p>
+      <div class="panel-bar" style="flex-wrap:wrap;gap:.6rem">
+        <div class="match-header" style="margin:0">
+          ${d.required_skills.length ? `<div class="match-score">${d.match_percent}%</div>` : ''}
+          <div>
+            <h3 style="margin:0">${escapeHtml(d.role_title)}</h3>
+            <p class="muted small" style="margin:.2rem 0 0">${escapeHtml(d.category || '')} ${d.required_skills.length ? `· ${d.matched_skills.length} of ${d.required_skills.length} core skills matched` : ''}</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn primary sm" id="cExportDocxBtn">Export DOCX</button>
+          <button type="button" class="btn sm" id="cExportPdfBtn">Export PDF</button>
         </div>
       </div>
       ${d.matched_skills.length ? `<div><strong class="small">Skills You Already Have</strong><div class="skill-chips" style="margin-top:.35rem">${d.matched_skills.map(s => `<span class="skill-chip have">${escapeHtml(s)}</span>`).join('')}</div></div>` : ''}
@@ -1319,6 +1537,8 @@ async function runCareerAnalysis(generateRoadmap) {
       ${d.projects.length ? `<div><strong class="small">Recommended Projects</strong><ul class="roadmap-list" style="margin-top:.35rem">${d.projects.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>` : ''}
     `;
     out.appendChild(summary);
+    summary.querySelector('#cExportDocxBtn').onclick = () => exportCareerDoc('docx');
+    summary.querySelector('#cExportPdfBtn').onclick = () => exportCareerDoc('pdf');
 
     if (d.ai_roadmap) {
       const aiCard = document.createElement('div');
@@ -1546,7 +1766,10 @@ function render(md) {
 function addMessage(role, text, imageUrl = '') {
   emptyEl.hidden = true;
   if (emptyEl.parentNode === $('messages')) $('messages').removeChild(emptyEl);
-  const m = document.createElement('article'); m.className = 'msg ' + role;
+  const m = document.createElement('article');
+  m.className = 'msg ' + role;
+  m.dataset.role = role;
+  m.dataset.rawText = text || '';
   const who = document.createElement('div'); who.className = 'who';
   if (role === 'user') {
     who.textContent = 'You';
@@ -1581,6 +1804,24 @@ function addMessage(role, text, imageUrl = '') {
     dl.className = 'img-download';
     dl.textContent = 'Download image';
     body.append(dl);
+  }
+  if (role === 'assistant' && text) {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const convBtn = document.createElement('button');
+    convBtn.type = 'button';
+    convBtn.className = 'convert-qa-btn';
+    convBtn.textContent = 'Convert to Document';
+    convBtn.onclick = () => {
+      if (typeof window.openQaConvertModal === 'function') {
+        window.openQaConvertModal(m);
+      }
+    };
+    actions.append(convBtn);
+    body.append(actions);
+    if ($('convertChatQaBtn') && S.view === 'chat' && (!S.features || S.features.qa_convert_enabled !== false)) {
+      $('convertChatQaBtn').hidden = false;
+    }
   }
   m.append(who, body); $('messages').append(m); scrollDown(); return body;
 }
@@ -1813,5 +2054,6 @@ function runLogoIntro(readyPromise) {
   })();
 
   runLogoIntro(preload);
+  startRealtimeSync();
   await preload;
 })();

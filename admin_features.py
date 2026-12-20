@@ -4,6 +4,8 @@ import hmac
 import json
 import os
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
@@ -19,6 +21,27 @@ DEFAULT_SETTINGS = {
     "resume_enabled": True,
     "career_advisor_enabled": True,
     "study_planner_enabled": True,
+    "ppt_maker_enabled": True,
+    "docs_maker_enabled": True,
+    "qa_convert_enabled": True,
+    "ppt_default_limit": 5,
+    "docs_default_limit": 10,
+    "career_default_limit": 10,
+    "maintenance_mode": False,
+    "maintenance_message": "We are currently performing scheduled maintenance and repairs. Please check back shortly.",
+    "require_policy_acceptance": True,
+    "privacy_policy": (
+        "We collect only the information needed to operate your PANDAOX account (name, email, saved chats, documents, "
+        "presentations, study plans, and optional notification tokens). Your data is stored securely in our database "
+        "and is never sold to third parties. You may permanently delete your account and all associated data anytime "
+        "from Settings."
+    ),
+    "terms_policy": (
+        "By creating a PANDAOX account, you agree to use the AI assistant, Study Planner, PPT Maker, Docs Maker, "
+        "and Career Advisor responsibly and lawfully. Usage limits and plan features are managed by the administrator "
+        "and may be updated as needed. AI-generated outputs should always be reviewed before official or academic submission."
+    ),
+    "sync_version": 1,
     "default_daily_limit": 20,
     "billing_notice": "Choose a plan that fits your daily learning and building goals. Contact admin to activate paid upgrades.",
     "resume_instructions": (
@@ -37,6 +60,9 @@ DEFAULT_PLANS = [
         "currency": "INR",
         "cycle": "month",
         "daily_limit": 20,
+        "doc_convert_enabled": False,
+        "doc_convert_limit": 0,
+        "career_limit": 5,
         "description": "Great for exploring PANDAOX, study help, and basic career discovery.",
         "features": ["20 AI conversations / day", "Gemini + Groq fallback", "Chat history saved", "Career Skill Advisor"],
         "active": True,
@@ -49,8 +75,11 @@ DEFAULT_PLANS = [
         "currency": "INR",
         "cycle": "month",
         "daily_limit": 100,
+        "doc_convert_enabled": True,
+        "doc_convert_limit": 10,
+        "career_limit": 20,
         "description": "For active students and developers who build daily.",
-        "features": ["100 AI conversations / day", "AI Resume Builder", "Full Career Roadmap Advisor", "Priority support"],
+        "features": ["100 AI conversations / day", "AI Resume Builder", "10 Q&A → DOCX/PDF conversions", "Full Career Roadmap Advisor", "Priority support"],
         "active": True,
         "order": 2,
     },
@@ -61,8 +90,11 @@ DEFAULT_PLANS = [
         "currency": "INR",
         "cycle": "month",
         "daily_limit": 500,
+        "doc_convert_enabled": True,
+        "doc_convert_limit": 20,
+        "career_limit": 50,
         "description": "High-capacity daily limit for teams, placements, and heavy research.",
-        "features": ["500 AI conversations / day", "All Pro features", "Custom daily limit support", "Dedicated admin management"],
+        "features": ["500 AI conversations / day", "20 Q&A → DOCX/PDF conversions", "All Pro features", "Custom daily limit support", "Dedicated admin management"],
         "active": True,
         "order": 3,
     },
@@ -266,11 +298,45 @@ def create_feature_blueprint(
         except PyMongoError as exc:
             print(f"Warning: seed error: {exc}")
 
-    def get_settings() -> dict:
+    _settings_lock = threading.Lock()
+    _settings_cache = {"ts": 0.0, "doc": None}
+
+    def get_settings(force_refresh: bool = False) -> dict:
+        now = time.monotonic()
+        with _settings_lock:
+            if not force_refresh and _settings_cache["doc"] is not None and (now - _settings_cache["ts"]) < 1.0:
+                return dict(_settings_cache["doc"])
         doc = settings_col.find_one({"_id": "global"}) or {}
         merged = dict(DEFAULT_SETTINGS)
         merged.update(doc)
+        with _settings_lock:
+            _settings_cache["doc"] = dict(merged)
+            _settings_cache["ts"] = now
         return merged
+
+    def bump_sync():
+        try:
+            settings_col.update_one(
+                {"_id": "global"},
+                {"$inc": {"sync_version": 1}, "$set": {"sync_updated_at": _utc_now()}},
+                upsert=True,
+            )
+        except PyMongoError:
+            pass
+        with _settings_lock:
+            _settings_cache["doc"] = None
+            _settings_cache["ts"] = 0.0
+
+    @bp.after_request
+    def _auto_bump_admin_sync(resp):
+        if (
+            request.path.startswith("/api/admin/")
+            and request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and resp.status_code < 400
+            and request.path not in ("/api/admin/login", "/api/admin/logout")
+        ):
+            bump_sync()
+        return resp
 
     def get_plan_map() -> dict:
         return {p["slug"]: p for p in plans_col.find({})}
@@ -351,13 +417,26 @@ def create_feature_blueprint(
         return wrapper
 
     def serialize_plan(doc: dict) -> dict:
+        slug = doc.get("slug", "")
+        raw_enabled = doc.get("doc_convert_enabled")
+        if raw_enabled is None:
+            raw_enabled = slug in ("pro", "enterprise")
+        raw_limit = doc.get("doc_convert_limit")
+        if raw_limit is None:
+            raw_limit = 20 if slug == "enterprise" else (10 if slug == "pro" else 0)
+        raw_career_lim = doc.get("career_limit")
+        if raw_career_lim is None:
+            raw_career_lim = 50 if slug == "enterprise" else (20 if slug == "pro" else 5)
         return {
-            "slug": doc.get("slug", ""),
+            "slug": slug,
             "name": doc.get("name", ""),
             "price": doc.get("price", 0),
             "currency": doc.get("currency", "INR"),
             "cycle": doc.get("cycle", "month"),
             "daily_limit": int(doc.get("daily_limit", 20)),
+            "doc_convert_enabled": bool(raw_enabled),
+            "doc_convert_limit": int(raw_limit),
+            "career_limit": int(raw_career_lim),
             "description": doc.get("description", ""),
             "features": doc.get("features", []),
             "active": bool(doc.get("active", True)),
@@ -412,6 +491,30 @@ def create_feature_blueprint(
         unlimited = is_user_unlimited(user, plan_map=plan_map)
         effective_limit = -1 if unlimited else get_effective_daily_limit(user, settings=settings, plan_map=plan_map)
 
+        pm = plan_map if plan_map is not None else get_plan_map()
+        pslug = user.get("plan_slug", "free")
+        pdoc = pm.get(pslug) or {}
+        conv_used = db["pilot_doc_conversions"].count_documents({"user_id": uid})
+        conv_ov = user.get("doc_convert_override")
+        if isinstance(conv_ov, (int, float)):
+            conv_enabled = int(conv_ov) != 0
+            conv_limit = int(conv_ov)
+        else:
+            conv_enabled = bool(pdoc.get("doc_convert_enabled", pslug in ("pro", "enterprise")))
+            raw_cl = pdoc.get("doc_convert_limit")
+            conv_limit = int(raw_cl) if raw_cl is not None else (20 if pslug == "enterprise" else (10 if pslug == "pro" else 0))
+
+        s_eff = settings if settings is not None else get_settings()
+        su_doc = db["pilot_studio_usage"].find_one({"user_id": uid}) or {}
+        ppt_ov = user.get("ppt_limit_override")
+        docs_ov = user.get("docs_limit_override")
+        cr_ov = user.get("career_limit_override")
+        ppt_lim = int(ppt_ov) if isinstance(ppt_ov, (int, float)) else int(s_eff.get("ppt_default_limit", 5))
+        docs_lim = int(docs_ov) if isinstance(docs_ov, (int, float)) else int(s_eff.get("docs_default_limit", 10))
+        raw_plan_cr = pdoc.get("career_limit")
+        plan_cr_lim = int(raw_plan_cr) if isinstance(raw_plan_cr, (int, float)) else (50 if pslug == "enterprise" else (20 if pslug == "pro" else 5))
+        cr_lim = int(cr_ov) if isinstance(cr_ov, (int, float)) else plan_cr_lim
+
         return {
             "id": str(uid),
             "name": user.get("name", ""),
@@ -422,7 +525,20 @@ def create_feature_blueprint(
             "is_online": bool(user.get("is_online", False)),
             "is_unlimited": unlimited,
             "study_weekly_bypass": bool(user.get("study_weekly_bypass", False)),
-            "plan_slug": user.get("plan_slug", "free"),
+            "doc_convert_override": conv_ov,
+            "doc_convert_enabled": conv_enabled,
+            "doc_convert_limit": conv_limit,
+            "doc_conversions_used": conv_used,
+            "ppt_limit_override": ppt_ov,
+            "ppt_limit": ppt_lim,
+            "ppt_used": int(su_doc.get("ppt_used", 0)),
+            "docs_limit_override": docs_ov,
+            "docs_limit": docs_lim,
+            "docs_used": int(su_doc.get("docs_used", 0)),
+            "career_limit_override": cr_ov,
+            "career_limit": cr_lim,
+            "career_used": int(su_doc.get("career_used", 0)),
+            "plan_slug": pslug,
             "payment_status": user.get("payment_status", "free"),
             "daily_limit_override": user.get("daily_limit_override"),
             "effective_daily_limit": effective_limit,
@@ -442,17 +558,126 @@ def create_feature_blueprint(
         }
 
     # ---------- Public feature flags & billing ----------
+    def _public_settings_payload(s: dict) -> dict:
+        return {
+            "version": int(s.get("sync_version", 1)),
+            "billing_enabled": bool(s.get("billing_enabled", True)),
+            "resume_enabled": bool(s.get("resume_enabled", True)),
+            "career_advisor_enabled": bool(s.get("career_advisor_enabled", True)),
+            "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
+            "ppt_maker_enabled": bool(s.get("ppt_maker_enabled", True)),
+            "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
+            "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
+            "maintenance_mode": bool(s.get("maintenance_mode", False)),
+            "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
+            "require_policy_acceptance": bool(s.get("require_policy_acceptance", True)),
+            "privacy_policy": str(s.get("privacy_policy") or DEFAULT_SETTINGS["privacy_policy"]),
+            "terms_policy": str(s.get("terms_policy") or DEFAULT_SETTINGS["terms_policy"]),
+            "default_daily_limit": int(s.get("default_daily_limit", 20)),
+            "billing_notice": s.get("billing_notice", ""),
+            "updated_at": _iso(s.get("updated_at") or s.get("sync_updated_at")),
+        }
+
     @bp.get("/api/features")
     def public_features():
+        return jsonify(_public_settings_payload(get_settings()))
+
+    @bp.get("/api/sync")
+    def public_realtime_sync():
         s = get_settings()
+        payload = _public_settings_payload(s)
+        payload["server_time"] = _iso(_utc_now())
+        payload["user_sync"] = None
+        payload["session_revoked"] = False
+
+        header = request.headers.get("Authorization", "")
+        if header.startswith("Bearer "):
+            tok = header[7:].strip()
+            try:
+                decoded = jwt.decode(tok, jwt_secret, algorithms=["HS256"])
+                if decoded.get("role") == "admin":
+                    return jsonify(payload)
+                uid = parse_object_id(decoded.get("sub", ""))
+                user = users_col.find_one({"_id": uid}) if uid else None
+                if not user:
+                    payload["session_revoked"] = True
+                    payload["revoked_reason"] = "Your account was deleted or is no longer available."
+                    return jsonify(payload)
+                if user.get("status") == "suspended":
+                    payload["session_revoked"] = True
+                    payload["revoked_reason"] = "Your account has been suspended by the administrator."
+                    return jsonify(payload)
+                if int(decoded.get("tv", 0)) != int(user.get("token_version", 0)) or user.get("is_online") is False:
+                    payload["session_revoked"] = True
+                    payload["revoked_reason"] = "You have been logged out. Please sign in again."
+                    return jsonify(payload)
+
+                plan_map = get_plan_map()
+                latest_chat = chats_col.find_one(
+                    {"user_id": uid},
+                    {"updated_at": 1, "messages": 1},
+                    sort=[("updated_at", DESCENDING)],
+                )
+                chats_count = chats_col.count_documents({"user_id": uid})
+                study_col = db["pilot_study_plans"]
+                study_docs = list(
+                    study_col.find(
+                        {"user_id": uid},
+                        {"updated_at": 1, "completed_dates": 1, "hour_24": 1, "minute": 1, "title": 1},
+                    )
+                )
+                study_stamp = "|".join(
+                    sorted(
+                        f"{d['_id']}:{d.get('title','')}:{d.get('hour_24',0)}:{d.get('minute',0)}:{len(d.get('completed_dates') or [])}:{_iso(d.get('updated_at')) or ''}"
+                        for d in study_docs
+                    )
+                )
+                resumes_count = resumes_col.count_documents({"user_id": uid})
+                daily_limit = get_effective_daily_limit(user, settings=s, plan_map=plan_map)
+                is_unlim = is_user_unlimited(user, plan_map=plan_map)
+                payload["user_sync"] = {
+                    "name": user.get("name", ""),
+                    "plan_slug": user.get("plan_slug") or "free",
+                    "payment_status": user.get("payment_status") or "free",
+                    "is_unlimited": is_unlim,
+                    "study_weekly_bypass": bool(user.get("study_weekly_bypass", False)),
+                    "daily_limit": None if is_unlim else daily_limit,
+                    "used_today": get_today_usage(uid),
+                    "chats_count": chats_count,
+                    "chats_updated_at": _iso(latest_chat.get("updated_at")) if latest_chat else None,
+                    "active_chat_msgs": len(latest_chat.get("messages") or []) if latest_chat else 0,
+                    "resumes_count": resumes_count,
+                    "study_count": len(study_docs),
+                    "study_stamp": study_stamp,
+                }
+            except jwt.PyJWTError:
+                pass
+        return jsonify(payload)
+
+    @bp.get("/api/admin/sync")
+    @require_admin
+    def admin_realtime_sync():
+        s = get_settings()
+        latest_user = users_col.find_one({}, {"last_active_at": 1, "updated_at": 1}, sort=[("last_active_at", DESCENDING)])
+        latest_chat = chats_col.find_one({}, {"updated_at": 1}, sort=[("updated_at", DESCENDING)])
+        latest_resume = resumes_col.find_one({}, {"created_at": 1}, sort=[("created_at", DESCENDING)])
+        latest_payment = payments_col.find_one({}, {"created_at": 1}, sort=[("created_at", DESCENDING)])
         return jsonify(
             {
-                "billing_enabled": bool(s.get("billing_enabled", True)),
-                "resume_enabled": bool(s.get("resume_enabled", True)),
-                "career_advisor_enabled": bool(s.get("career_advisor_enabled", True)),
-                "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
-                "default_daily_limit": int(s.get("default_daily_limit", 20)),
-                "billing_notice": s.get("billing_notice", ""),
+                "sync_version": int(s.get("sync_version", 1)),
+                "maintenance_mode": bool(s.get("maintenance_mode", False)),
+                "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
+                "users_count": users_col.count_documents({}),
+                "online_users": users_col.count_documents({"is_online": True}),
+                "chats_count": chats_col.count_documents({}),
+                "resumes_count": resumes_col.count_documents({}),
+                "payments_count": payments_col.count_documents({}),
+                "careers_count": careers_col.count_documents({}),
+                "plans_count": plans_col.count_documents({}),
+                "latest_user_at": _iso((latest_user or {}).get("last_active_at") or (latest_user or {}).get("updated_at")),
+                "latest_chat_at": _iso((latest_chat or {}).get("updated_at")),
+                "latest_resume_at": _iso((latest_resume or {}).get("created_at")),
+                "latest_payment_at": _iso((latest_payment or {}).get("created_at")),
             }
         )
 
@@ -635,85 +860,116 @@ def create_feature_blueprint(
         if not s.get("career_advisor_enabled", True):
             return jsonify({"error": "Smart Career Path Knowledge Advisor is currently disabled by the administrator."}), 403
 
-        data = request.get_json(silent=True) or {}
-        career_id = (data.get("career_id") or "").strip()
-        custom_role = (data.get("custom_role") or "").strip()
-        user_skills_raw = _parse_list_field(data.get("skills", []))
-        with_ai_plan = bool(data.get("generate_roadmap", False))
-
-        role_doc = None
-        if career_id:
-            oid = parse_object_id(career_id)
-            if oid:
-                role_doc = careers_col.find_one({"_id": oid, "active": True})
-
-        if role_doc:
-            required_skills = role_doc.get("skills", [])
-            role_title = role_doc.get("title", "")
-            category = role_doc.get("category", "")
-            description = role_doc.get("description", "")
-            projects = role_doc.get("projects", [])
-            roadmap = role_doc.get("roadmap", [])
-        elif custom_role:
-            role_title = custom_role
-            category = "Custom Role"
-            description = ""
-            required_skills = []
-            projects = []
-            roadmap = []
+        # Enforce Career Advisor usage limit: per-user override -> assigned plan limit -> global default
+        su_col = db["pilot_studio_usage"]
+        su_doc = su_col.find_one({"user_id": g.user["_id"]}) or {}
+        used = int(su_doc.get("career_used", 0))
+        ov = g.user.get("career_limit_override")
+        if isinstance(ov, (int, float)):
+            limit = int(ov)
         else:
-            return jsonify({"error": "Please select a career role or enter a target role."}), 400
+            pslug_c = g.user.get("plan_slug") or "free"
+            pdoc = get_plan_map().get(pslug_c) or {}
+            raw_plan_lim = pdoc.get("career_limit")
+            limit = int(raw_plan_lim) if isinstance(raw_plan_lim, (int, float)) else (50 if pslug_c == "enterprise" else (20 if pslug_c == "pro" else 5))
+        if limit == 0:
+            return jsonify({"error": "Career & Skill Advisor usage is turned off for your account. Contact admin to enable it."}), 403
+        if limit > 0 and used >= limit:
+            return jsonify({"error": f"You have reached your Career & Skill Advisor limit ({used} / {limit}). Contact admin for more access."}), 429
 
+        data = request.get_json(silent=True) or {}
+        custom_role = (data.get("custom_role") or data.get("role") or "").strip()
+        if not custom_role:
+            return jsonify({"error": "Please enter your target career role (e.g., Data Scientist, Cloud Engineer, UI/UX Designer)."}), 400
+        user_skills_raw = _parse_list_field(data.get("skills", []))
+        with_ai_plan = bool(data.get("generate_roadmap", True))
+
+        # AI dynamically calculates required skills, matched skills, gaps, score, roadmap & projects!
+        prompt = (
+            "You are PANDAOX, an expert Smart Career Path Knowledge Advisor.\n"
+            f"Target Career Role: {custom_role}\n"
+            f"User's Current Skills: {', '.join(user_skills_raw) if user_skills_raw else 'None listed (beginner)'}\n\n"
+            "Analyze the role and compare it accurately against the user's current skills.\n"
+            "Return STRICT JSON ONLY (no markdown prose outside JSON):\n"
+            "{\n"
+            '  "role_title": "Clean Role Name",\n'
+            '  "category": "Field / Industry",\n'
+            '  "description": "1-2 sentence overview of the role",\n'
+            '  "required_skills": ["Skill 1", "Skill 2", "... 8 to 12 core skills"],\n'
+            '  "matched_skills": ["Exact skills from required_skills the user already has"],\n'
+            '  "missing_skills": ["Exact skills from required_skills the user still needs to learn"],\n'
+            '  "match_percent": 0,\n'
+            '  "roadmap": ["Phase 1: ...", "Phase 2: ...", "Phase 3: ...", "Phase 4: ..."],\n'
+            '  "projects": ["Hands-on project 1", "Hands-on project 2", "Hands-on project 3"]\n'
+            "}\n"
+            "Compute match_percent honestly as round(len(matched_skills)/len(required_skills)*100)."
+        )
+        try:
+            raw, provider = generate_reply([{"role": "user", "content": prompt}], "study")
+            clean = raw.strip()
+            if clean.startswith("```"):
+                clean = re.sub(r"^```(?:json)?\s*", "", clean, flags=re.IGNORECASE)
+                clean = re.sub(r"\s*```$", "", clean)
+            m = re.search(r"\{[\s\S]*\}", clean)
+            parsed = json.loads(m.group(0) if m else clean)
+        except Exception as exc:
+            return jsonify({"error": f"Could not analyze career role: {exc}"}), 502
+
+        required_skills = [str(x).strip() for x in (parsed.get("required_skills") or []) if str(x).strip()]
         user_norm = {_norm_skill(x) for x in user_skills_raw if _norm_skill(x)}
-        matched = []
-        missing = []
-        for req in required_skills:
-            if _norm_skill(req) in user_norm:
-                matched.append(req)
-            else:
-                missing.append(req)
-
-        match_percent = int(round((len(matched) / len(required_skills)) * 100)) if required_skills else 0
+        matched = [str(x).strip() for x in (parsed.get("matched_skills") or []) if str(x).strip()]
+        if not matched and required_skills and user_norm:
+            matched = [r for r in required_skills if _norm_skill(r) in user_norm]
+        matched_norm = {_norm_skill(x) for x in matched}
+        missing = [str(x).strip() for x in (parsed.get("missing_skills") or []) if str(x).strip()]
+        if not missing and required_skills:
+            missing = [r for r in required_skills if _norm_skill(r) not in matched_norm]
+        match_percent = int(round((len(matched) / len(required_skills)) * 100)) if required_skills else int(parsed.get("match_percent", 0) or 0)
+        match_percent = max(0, min(100, match_percent))
 
         ai_roadmap = ""
-        provider = ""
-        if with_ai_plan or not role_doc:
-            prompt = (
-                f"You are PANDAOX, a Smart Career Path Knowledge Advisor helping a student.\n"
-                f"Target Role: {role_title}\n"
-                f"Student's Current Skills: {', '.join(user_skills_raw) if user_skills_raw else 'Beginner / None listed'}\n"
-            )
-            if required_skills:
-                prompt += (
-                    f"Core Role Skills: {', '.join(required_skills)}\n"
-                    f"Already Matched Skills: {', '.join(matched) if matched else 'None yet'}\n"
-                    f"Skill Gaps to Learn: {', '.join(missing) if missing else 'None — focus on mastery & projects'}\n"
-                )
-            prompt += (
-                "\nCreate a concise, practical Markdown learning plan with:\n"
-                "1. Key Skill Gaps to Prioritize\n"
-                "2. A step-by-step 8-week learning roadmap\n"
-                "3. 2–3 portfolio project ideas that prove readiness\n"
-                "4. Practical study tips."
+        if with_ai_plan:
+            rm_prompt = (
+                f"Create a concise, actionable Markdown 8-week learning plan for becoming a **{parsed.get('role_title', custom_role)}**.\n"
+                f"Already knows: {', '.join(matched) if matched else 'Starting from scratch'}\n"
+                f"Needs to learn: {', '.join(missing) if missing else 'Advanced mastery & portfolio polish'}\n"
+                "Include weekly milestones, best free resources to study, and practical interview/portfolio tips."
             )
             try:
-                ai_roadmap, provider = generate_reply([{"role": "user", "content": prompt}], "study")
-            except RuntimeError as exc:
-                return jsonify({"error": str(exc)}), 502
+                ai_roadmap, provider = generate_reply([{"role": "user", "content": rm_prompt}], "study")
+            except Exception:
+                ai_roadmap = ""
+
+        # Record usage ONLY after successful generation
+        su_col.update_one(
+            {"user_id": g.user["_id"]},
+            {"$inc": {"career_used": 1}, "$set": {"updated_at": _utc_now()}},
+            upsert=True,
+        )
+        new_used = used + 1
+        quota = {
+            "enabled": True,
+            "can_use": True if limit < 0 else (new_used < limit),
+            "is_unlimited": limit < 0,
+            "limit": limit,
+            "used": new_used,
+            "remaining": None if limit < 0 else max(0, limit - new_used),
+        }
 
         return jsonify(
             {
-                "role_title": role_title,
-                "category": category,
-                "description": description,
+                "role_title": str(parsed.get("role_title") or custom_role),
+                "category": str(parsed.get("category") or "AI-Analyzed Role"),
+                "description": str(parsed.get("description") or ""),
                 "required_skills": required_skills,
                 "matched_skills": matched,
                 "missing_skills": missing,
                 "match_percent": match_percent,
-                "projects": projects,
-                "roadmap": roadmap,
+                "projects": [str(x).strip() for x in (parsed.get("projects") or []) if str(x).strip()],
+                "roadmap": [str(x).strip() for x in (parsed.get("roadmap") or []) if str(x).strip()],
                 "ai_roadmap": ai_roadmap,
                 "provider": provider,
+                "quota": quota,
             }
         )
 
@@ -732,7 +988,7 @@ def create_feature_blueprint(
         if not (email_ok and pass_ok):
             return jsonify({"error": "Invalid admin user ID or password."}), 401
 
-        settings = get_settings()
+        settings = get_settings(force_refresh=True)
         token = make_admin_token(int(settings.get("admin_token_version", 0)))
         return jsonify({"token": token, "admin": {"email": admin_email, "role": "admin"}})
 
@@ -792,9 +1048,22 @@ def create_feature_blueprint(
                     "resume_enabled": bool(settings.get("resume_enabled", True)),
                     "career_advisor_enabled": bool(settings.get("career_advisor_enabled", True)),
                     "study_planner_enabled": bool(settings.get("study_planner_enabled", True)),
+                    "ppt_maker_enabled": bool(settings.get("ppt_maker_enabled", True)),
+                    "docs_maker_enabled": bool(settings.get("docs_maker_enabled", True)),
+                    "qa_convert_enabled": bool(settings.get("qa_convert_enabled", True)),
+                    "ppt_default_limit": int(settings.get("ppt_default_limit", 5)),
+                    "docs_default_limit": int(settings.get("docs_default_limit", 10)),
+                    "career_default_limit": int(settings.get("career_default_limit", 10)),
+                    "maintenance_mode": bool(settings.get("maintenance_mode", False)),
+                    "maintenance_message": str(settings.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
+                    "require_policy_acceptance": bool(settings.get("require_policy_acceptance", True)),
+                    "privacy_policy": str(settings.get("privacy_policy") or DEFAULT_SETTINGS["privacy_policy"]),
+                    "terms_policy": str(settings.get("terms_policy") or DEFAULT_SETTINGS["terms_policy"]),
+                    "sync_version": int(settings.get("sync_version", 1)),
                     "default_daily_limit": int(settings.get("default_daily_limit", 20)),
                     "billing_notice": settings.get("billing_notice", ""),
                     "resume_instructions": settings.get("resume_instructions", ""),
+                    "updated_at": _iso(settings.get("updated_at")),
                 },
                 "top_storage_users": sorted(stats, key=lambda x: x["storage_bytes"], reverse=True)[:5],
             }
@@ -861,6 +1130,33 @@ def create_feature_blueprint(
 
         if "study_weekly_bypass" in data:
             updates["study_weekly_bypass"] = bool(data.get("study_weekly_bypass"))
+
+        if "doc_convert_override" in data:
+            raw_dc = data.get("doc_convert_override")
+            if raw_dc is None or raw_dc == "":
+                updates["doc_convert_override"] = None
+            else:
+                try:
+                    dc_val = int(raw_dc)
+                    if dc_val < -1:
+                        raise ValueError()
+                except (TypeError, ValueError):
+                    return jsonify({"error": "Document conversion override must be -1 (Unlimited), 0 (Disabled), or a positive integer."}), 400
+                updates["doc_convert_override"] = dc_val
+
+        for ov_key in ("ppt_limit_override", "docs_limit_override", "career_limit_override"):
+            if ov_key in data:
+                raw_ov = data.get(ov_key)
+                if raw_ov is None or raw_ov == "":
+                    updates[ov_key] = None
+                else:
+                    try:
+                        ov_val = int(raw_ov)
+                        if ov_val < -1:
+                            raise ValueError()
+                    except (TypeError, ValueError):
+                        return jsonify({"error": f"{ov_key} must be -1 (Unlimited), 0 (Off), or a positive integer."}), 400
+                    updates[ov_key] = ov_val
 
         if "daily_limit_override" in data:
             raw_limit = data.get("daily_limit_override")
@@ -930,13 +1226,18 @@ def create_feature_blueprint(
         payments_col.delete_many({"user_id": oid})
         db["pilot_study_plans"].delete_many({"user_id": oid})
         db["pilot_fcm_tokens"].delete_many({"user_id": oid})
+        db["pilot_presentations"].delete_many({"user_id": oid})
+        db["pilot_documents"].delete_many({"user_id": oid})
+        db["pilot_translations"].delete_many({"user_id": oid})
+        db["pilot_doc_conversions"].delete_many({"user_id": oid})
+        db["pilot_studio_usage"].delete_many({"user_id": oid})
         return jsonify({"ok": True, "message": "User and all associated data were deleted."})
 
     # ---------- Admin Feature Settings ----------
     @bp.get("/api/admin/settings")
     @require_admin
     def admin_get_settings():
-        s = get_settings()
+        s = get_settings(force_refresh=True)
         return jsonify(
             {
                 "settings": {
@@ -944,9 +1245,22 @@ def create_feature_blueprint(
                     "resume_enabled": bool(s.get("resume_enabled", True)),
                     "career_advisor_enabled": bool(s.get("career_advisor_enabled", True)),
                     "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
+                    "ppt_maker_enabled": bool(s.get("ppt_maker_enabled", True)),
+                    "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
+                    "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
+                    "ppt_default_limit": int(s.get("ppt_default_limit", 5)),
+                    "docs_default_limit": int(s.get("docs_default_limit", 10)),
+                    "career_default_limit": int(s.get("career_default_limit", 10)),
+                    "maintenance_mode": bool(s.get("maintenance_mode", False)),
+                    "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
+                    "require_policy_acceptance": bool(s.get("require_policy_acceptance", True)),
+                    "privacy_policy": str(s.get("privacy_policy") or DEFAULT_SETTINGS["privacy_policy"]),
+                    "terms_policy": str(s.get("terms_policy") or DEFAULT_SETTINGS["terms_policy"]),
+                    "sync_version": int(s.get("sync_version", 1)),
                     "default_daily_limit": int(s.get("default_daily_limit", 20)),
                     "billing_notice": s.get("billing_notice", ""),
                     "resume_instructions": s.get("resume_instructions", ""),
+                    "updated_at": _iso(s.get("updated_at")),
                 }
             }
         )
@@ -956,9 +1270,37 @@ def create_feature_blueprint(
     def admin_update_settings():
         data = request.get_json(silent=True) or {}
         updates = {"updated_at": _utc_now()}
-        for bool_key in ("billing_enabled", "resume_enabled", "career_advisor_enabled", "study_planner_enabled"):
+        for bool_key in (
+            "billing_enabled",
+            "resume_enabled",
+            "career_advisor_enabled",
+            "study_planner_enabled",
+            "ppt_maker_enabled",
+            "docs_maker_enabled",
+            "qa_convert_enabled",
+            "maintenance_mode",
+            "require_policy_acceptance",
+        ):
             if bool_key in data:
                 updates[bool_key] = bool(data[bool_key])
+        if "privacy_policy" in data:
+            pp = str(data["privacy_policy"] or "").strip()
+            updates["privacy_policy"] = pp[:12000] if pp else DEFAULT_SETTINGS["privacy_policy"]
+        if "terms_policy" in data:
+            tp = str(data["terms_policy"] or "").strip()
+            updates["terms_policy"] = tp[:12000] if tp else DEFAULT_SETTINGS["terms_policy"]
+        for lim_key in ("ppt_default_limit", "docs_default_limit", "career_default_limit"):
+            if lim_key in data:
+                try:
+                    lval = int(data[lim_key])
+                    if lval < -1:
+                        raise ValueError()
+                    updates[lim_key] = lval
+                except (TypeError, ValueError):
+                    return jsonify({"error": f"{lim_key} must be -1 (Unlimited), 0 (Off), or a positive integer."}), 400
+        if "maintenance_message" in data:
+            msg = str(data["maintenance_message"] or "").strip()
+            updates["maintenance_message"] = (msg[:500] if msg else DEFAULT_SETTINGS["maintenance_message"])
         if "default_daily_limit" in data:
             try:
                 val = int(data["default_daily_limit"])
@@ -973,6 +1315,7 @@ def create_feature_blueprint(
             updates["resume_instructions"] = str(data["resume_instructions"] or "").strip()
 
         settings_col.update_one({"_id": "global"}, {"$set": updates}, upsert=True)
+        bump_sync()
         return admin_get_settings()
 
     # ---------- Admin Billing Plans ----------
@@ -1006,6 +1349,9 @@ def create_feature_blueprint(
             "currency": (data.get("currency") or "INR").strip().upper(),
             "cycle": (data.get("cycle") or "month").strip().lower(),
             "daily_limit": daily_limit,
+            "doc_convert_enabled": bool(data.get("doc_convert_enabled", False)),
+            "doc_convert_limit": max(-1, int(data.get("doc_convert_limit", 0) or 0)),
+            "career_limit": max(-1, int(data.get("career_limit", 10) if data.get("career_limit") is not None else 10)),
             "description": (data.get("description") or "").strip(),
             "features": _parse_list_field(data.get("features", [])),
             "active": bool(data.get("active", True)),
@@ -1038,6 +1384,18 @@ def create_feature_blueprint(
             updates["cycle"] = (data.get("cycle") or "month").strip().lower()
         if "daily_limit" in data:
             updates["daily_limit"] = max(0, int(data.get("daily_limit", 20)))
+        if "doc_convert_enabled" in data:
+            updates["doc_convert_enabled"] = bool(data.get("doc_convert_enabled"))
+        if "doc_convert_limit" in data:
+            try:
+                updates["doc_convert_limit"] = max(-1, int(data.get("doc_convert_limit", 0)))
+            except (TypeError, ValueError):
+                return jsonify({"error": "Document conversion limit must be -1 (Unlimited), 0, or a positive integer."}), 400
+        if "career_limit" in data:
+            try:
+                updates["career_limit"] = max(-1, int(data.get("career_limit", 10)))
+            except (TypeError, ValueError):
+                return jsonify({"error": "Career Advisor limit must be -1 (Unlimited), 0, or a positive integer."}), 400
         if "description" in data:
             updates["description"] = (data.get("description") or "").strip()
         if "features" in data:
@@ -1265,6 +1623,7 @@ def create_feature_blueprint(
     return bp, {
         "ensure_feature_indexes_and_seed": ensure_feature_indexes_and_seed,
         "get_settings": get_settings,
+        "get_plan_map": get_plan_map,
         "is_user_unlimited": is_user_unlimited,
         "get_effective_daily_limit": get_effective_daily_limit,
         "get_today_usage": get_today_usage,
