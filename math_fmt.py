@@ -330,6 +330,30 @@ def latex_to_unicode(expr: str) -> str:
     if not s:
         return ""
 
+    # Handle \begin{cases}...\end{cases} cleanly as multi-line piecewise cases
+    def _fmt_cases(m):
+        rows = [r.strip() for r in re.split(r"\\\\", m.group(1).strip()) if r.strip()]
+        fmt_rows = []
+        for idx, r in enumerate(rows):
+            cols = [c.strip().rstrip(",") for c in r.split("&")]
+            line_txt = ",  ".join(c for c in cols if c)
+            prefix = "⎧ " if idx == 0 else ("⎩ " if idx == len(rows) - 1 else "⎨ ")
+            fmt_rows.append(prefix + line_txt)
+        return "\n" + "\n".join(fmt_rows) + "\n"
+
+    s = re.sub(r"\\begin\{cases\}([\s\S]*?)\\end\{cases\}", _fmt_cases, s)
+
+    # Handle \begin{aligned|align|align*|gather|split}...\end{...}
+    s = re.sub(
+        r"\\begin\{(?:aligned|align\*?|gather\*?|split)\}([\s\S]*?)\\end\{(?:aligned|align\*?|gather\*?|split)\}",
+        lambda m: "\n".join(
+            re.sub(r"\s*&\s*", " ", row.strip())
+            for row in re.split(r"\\\\", m.group(1).strip())
+            if row.strip()
+        ),
+        s,
+    )
+
     # Handle \begin{pmatrix}...\end{pmatrix} / matrices cleanly
     s = re.sub(
         r"\\begin\{(?:p|b|v|B)?matrix\}([\s\S]*?)\\end\{(?:p|b|v|B)?matrix\}",
@@ -341,7 +365,8 @@ def latex_to_unicode(expr: str) -> str:
         s,
     )
 
-    # Remove sizing / spacing commands
+    # Remove sizing / spacing commands (including \left. / \right. invisible delimiters)
+    s = re.sub(r"\\(?:left|right)\.", "", s)
     s = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg)\s*", "", s)
     s = re.sub(r"\\(?:quad|qquad)\b", "  ", s)
     s = re.sub(r"\\[,;:! ]", " ", s)
@@ -387,8 +412,9 @@ def latex_to_unicode(expr: str) -> str:
     # Strip remaining decorative braces
     s = re.sub(r"[{}]", "", s)
 
-    # Clean minus sign spacing around binary operators & normalize spaces
-    s = re.sub(r"\s{2,}", " ", s).strip()
+    # Clean horizontal spaces without collapsing intentional newlines from cases/aligned blocks
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = "\n".join(line.strip() for line in s.splitlines()).strip()
     return s
 
 
