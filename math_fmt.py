@@ -48,6 +48,19 @@ SYMBOL_REPLACEMENTS = [
     (r"\leftarrow", "←"),
     (r"\Rightarrow", "⇒"),
     (r"\Leftarrow", "⇐"),
+    (r"\implies", "⟹"),
+    (r"\mapsto", "↦"),
+    (r"\setminus", "∖"),
+    (r"\langle", "⟨"),
+    (r"\rangle", "⟩"),
+    (r"\lceil", "⌈"),
+    (r"\rceil", "⌉"),
+    (r"\lfloor", "⌊"),
+    (r"\rfloor", "⌋"),
+    (r"\nolimits", ""),
+    (r"\limits", ""),
+    (r"\dprime", "″"),
+    (r"\prime", "′"),
     (r"\uparrow", "↑"),
     (r"\downarrow", "↓"),
     (r"\subseteq", "⊆"),
@@ -76,6 +89,7 @@ SYMBOL_REPLACEMENTS = [
     (r"\dots", "…"),
     (r"\vdots", "⋮"),
     (r"\ddots", "⋱"),
+    (r"\iiiint", "⨌"),
     (r"\iiint", "∭"),
     (r"\iint", "∬"),
     (r"\oint", "∮"),
@@ -228,8 +242,12 @@ def _replace_frac_and_sqrt(s: str) -> str:
                 if (num, den) in SIMPLE_FRACTIONS:
                     rep = SIMPLE_FRACTIONS[(num, den)]
                 else:
-                    n_wrap = num if re.fullmatch(r"[A-Za-z0-9α-ωΑ-Ωπθλ]+", num) else f"({num})"
-                    d_wrap = den if re.fullmatch(r"[A-Za-z0-9α-ωΑ-Ωπθλ]+", den) else f"({den})"
+                    def _is_simple_term(tok: str) -> bool:
+                        t = re.sub(r"\\partial\s*", "∂", tok).strip()
+                        return bool(re.fullmatch(r"[A-Za-z0-9α-ωΑ-Ωπθλ∂]+(?:\^\{?[A-Za-z0-9]+\}?|_[A-Za-z0-9]+)?[A-Za-z0-9]*", t))
+
+                    n_wrap = num if _is_simple_term(num) else f"({num})"
+                    d_wrap = den if _is_simple_term(den) else f"({den})"
                     rep = f"{n_wrap} / {d_wrap}"
                 s = s[: m.start()] + rep + s[p2:]
                 changed = True
@@ -341,15 +359,27 @@ def latex_to_unicode(expr: str) -> str:
         else:
             s = s.replace(cmd, uni)
 
-    # Convert \overline{x} / \bar{x} / \hat{x} / \vec{x}
-    for _ in range(5):
-        m = re.search(r"\\(bar|overline|hat|vec)\s*(?=\{)", s)
+    # Convert \overline{x} / \bar{x} / \hat{x} / \vec{x} / \dot{x} / \ddot{x} / \tilde{x}
+    for _ in range(8):
+        m = re.search(r"\\(bar|overline|hat|vec|ddot|dot|tilde)\s*(?=\{)", s)
         if not m:
             break
         inner, p_end = _extract_brace_group(s, m.end())
-        mark = {"bar": "\u0304", "overline": "\u0304", "hat": "\u0302", "vec": "\u20d7"}[m.group(1)]
-        rep = "".join(c + mark for c in inner.strip()) if len(inner.strip()) == 1 else f"{m.group(1)}({inner.strip()})"
+        mark = {
+            "bar": "\u0304",
+            "overline": "\u0304",
+            "hat": "\u0302",
+            "vec": "\u20d7",
+            "dot": "\u0307",
+            "ddot": "\u0308",
+            "tilde": "\u0303",
+        }[m.group(1)]
+        clean_in = inner.strip()
+        rep = "".join(c + mark for c in clean_in) if len(clean_in) == 1 else f"{m.group(1)}({clean_in})"
         s = s[: m.start()] + rep + s[p_end:]
+
+    # Clean up space after ∂ in differential terms like "∂ u" -> "∂u"
+    s = re.sub(r"∂\s+([A-Za-z])", r"∂\1", s)
 
     # Convert superscripts & subscripts
     s = _replace_scripts(s)
@@ -415,33 +445,103 @@ REV_SUP_MAP = {v: k for k, v in SUP_MAP.items()}
 REV_SUB_MAP = {v: k for k, v in SUB_MAP.items()}
 
 
+def _unscript_unicode(s: str) -> str:
+    """Convert Unicode superscript/subscript glyphs back to normal ASCII chars inside a script group."""
+    return "".join(REV_SUP_MAP.get(c, REV_SUB_MAP.get(c, c)) for c in s)
+
+
 def unicode_scripts_to_reportlab_xml(escaped_text: str) -> str:
-    """Convert Unicode superscripts/subscripts in HTML-escaped text into ReportLab <super>/<sub> tags."""
+    """Convert Unicode & ASCII superscripts/subscripts in HTML-escaped text into ReportLab <super>/<sub> tags."""
     if not escaped_text:
         return ""
+
+    # Step 1: Convert explicit ASCII scripts first so nested scripts like e^(-x²) flatten cleanly.
+    # Handle parenthesized groups _(x → 0), ^(-x²) AND single-char scripts ^∞, _D, _S, ^n
+    text = re.sub(
+        r"_\(([^)]+)\)",
+        lambda m: f'<sub rise="-2" size="70%">{_unscript_unicode(m.group(1))}</sub>',
+        escaped_text,
+    )
+    text = re.sub(
+        r"\^\(([^)]+)\)",
+        lambda m: f'<super rise="3" size="70%">{_unscript_unicode(m.group(1))}</super>',
+        text,
+    )
+    text = re.sub(
+        r"_([A-Za-z0-9α-ωΑ-Ω∞±+\-−])",
+        lambda m: f'<sub rise="-2" size="70%">{m.group(1)}</sub>',
+        text,
+    )
+    text = re.sub(
+        r"\^([A-Za-z0-9α-ωΑ-Ω∞±+\-−])",
+        lambda m: f'<super rise="3" size="70%">{m.group(1)}</super>',
+        text,
+    )
+
+    # Step 2: Convert remaining standalone Unicode superscripts/subscripts OUTSIDE existing XML tags
+    parts = re.split(r"(<[^>]+>)", text)
     out = []
-    i = 0
-    n = len(escaped_text)
-    while i < n:
-        ch = escaped_text[i]
-        if ch in REV_SUP_MAP:
-            buf = []
-            while i < n and escaped_text[i] in REV_SUP_MAP:
-                buf.append(REV_SUP_MAP[escaped_text[i]])
-                i += 1
-            out.append(f'<super rise="3" size="70%">{"".join(buf)}</super>')
+    in_tag_depth = 0
+    for part in parts:
+        if part.startswith("<") and part.endswith(">"):
+            if part.startswith("<sub") or part.startswith("<super"):
+                in_tag_depth += 1
+            elif part.startswith("</sub") or part.startswith("</super"):
+                in_tag_depth = max(0, in_tag_depth - 1)
+            out.append(part)
             continue
-        if ch in REV_SUB_MAP:
-            buf = []
-            while i < n and escaped_text[i] in REV_SUB_MAP:
-                buf.append(REV_SUB_MAP[escaped_text[i]])
-                i += 1
-            out.append(f'<sub rise="-2" size="70%">{"".join(buf)}</sub>')
+        if in_tag_depth > 0:
+            out.append(part)
             continue
-        out.append(ch)
-        i += 1
-    # Also handle fallback ASCII scripts like lim_(x → 0) or x^(n+1)
-    res = "".join(out)
-    res = re.sub(r"_\(([^)]+)\)", r'<sub rise="-2" size="70%">\1</sub>', res)
-    res = re.sub(r"\^\(([^)]+)\)", r'<super rise="3" size="70%">\1</super>', res)
-    return res
+
+        buf_out = []
+        i = 0
+        n = len(part)
+        while i < n:
+            ch = part[i]
+            if ch in REV_SUP_MAP:
+                buf = []
+                while i < n and part[i] in REV_SUP_MAP:
+                    buf.append(REV_SUP_MAP[part[i]])
+                    i += 1
+                buf_out.append(f'<super rise="3" size="70%">{"".join(buf)}</super>')
+                continue
+            if ch in REV_SUB_MAP:
+                buf = []
+                while i < n and part[i] in REV_SUB_MAP:
+                    buf.append(REV_SUB_MAP[part[i]])
+                    i += 1
+                buf_out.append(f'<sub rise="-2" size="70%">{"".join(buf)}</sub>')
+                continue
+            buf_out.append(ch)
+            i += 1
+        out.append("".join(buf_out))
+    return "".join(out)
+
+
+_DOCX_SCRIPT_RE = re.compile(
+    r"_\(([^)]+)\)|\^\(([^)]+)\)|_([A-Za-z0-9α-ωΑ-Ω∞±+\-−])|\^([A-Za-z0-9α-ωΑ-Ω∞±+\-−])"
+)
+
+
+def split_docx_math_runs(text: str) -> list:
+    """Split text into [('normal'|'sub'|'sup', chunk), ...] so DOCX can render native Word scripts."""
+    if not text:
+        return []
+    runs = []
+    pos = 0
+    for m in _DOCX_SCRIPT_RE.finditer(text):
+        if m.start() > pos:
+            runs.append(("normal", text[pos : m.start()]))
+        if m.group(1) is not None:
+            runs.append(("sub", _unscript_unicode(m.group(1))))
+        elif m.group(2) is not None:
+            runs.append(("sup", _unscript_unicode(m.group(2))))
+        elif m.group(3) is not None:
+            runs.append(("sub", m.group(3)))
+        elif m.group(4) is not None:
+            runs.append(("sup", m.group(4)))
+        pos = m.end()
+    if pos < len(text):
+        runs.append(("normal", text[pos:]))
+    return runs

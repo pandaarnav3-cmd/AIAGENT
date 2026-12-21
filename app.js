@@ -608,15 +608,21 @@ function applyFeatureFlags(f) {
   if ($('navStudy')) $('navStudy').hidden = !f.study_planner_enabled;
   if ($('navPpt')) $('navPpt').hidden = f.ppt_maker_enabled === false;
   if ($('navDocs')) $('navDocs').hidden = f.docs_maker_enabled === false;
+  if ($('navMindmap')) $('navMindmap').hidden = f.mindmap_enabled === false;
+  if ($('navQpaper')) $('navQpaper').hidden = f.qpaper_enabled === false;
   $('featureNav').hidden =
     !f.career_advisor_enabled &&
     !f.resume_enabled &&
     !f.billing_enabled &&
     !f.study_planner_enabled &&
     f.ppt_maker_enabled === false &&
-    f.docs_maker_enabled === false;
+    f.docs_maker_enabled === false &&
+    f.mindmap_enabled === false &&
+    f.qpaper_enabled === false;
   if (S.view === 'ppt' && f.ppt_maker_enabled === false) switchView('chat');
   if (S.view === 'docs' && f.docs_maker_enabled === false) switchView('chat');
+  if (S.view === 'mindmap' && f.mindmap_enabled === false) switchView('chat');
+  if (S.view === 'qpaper' && f.qpaper_enabled === false) switchView('chat');
   if (S.view === 'study' && !f.study_planner_enabled) switchView('chat');
   if (S.view === 'career' && !f.career_advisor_enabled) switchView('chat');
   if (S.view === 'resume' && !f.resume_enabled) switchView('chat');
@@ -707,7 +713,7 @@ async function realtimeSyncTick() {
       }
       _lastUserStudyStamp = studyStamp;
 
-      if (typeof window.refreshStudioQuotas === 'function' && (S.view === 'ppt' || S.view === 'docs' || S.view === 'career')) {
+      if (typeof window.refreshStudioQuotas === 'function' && (S.view === 'ppt' || S.view === 'docs' || S.view === 'mindmap' || S.view === 'qpaper' || S.view === 'career')) {
         if (userChanged || d.version !== S._lastStudioSyncVer) {
           window.refreshStudioQuotas();
         }
@@ -806,6 +812,8 @@ function switchView(view) {
   if ($('panelStudy')) $('panelStudy').hidden = view !== 'study';
   if ($('panelPpt')) $('panelPpt').hidden = view !== 'ppt';
   if ($('panelDocs')) $('panelDocs').hidden = view !== 'docs';
+  if ($('panelMindmap')) $('panelMindmap').hidden = view !== 'mindmap';
+  if ($('panelQpaper')) $('panelQpaper').hidden = view !== 'qpaper';
   $('panelSettings').hidden = view !== 'settings';
   if ($('convertChatQaBtn')) {
     $('convertChatQaBtn').hidden = !isChat || (S.features && S.features.qa_convert_enabled === false) || !document.querySelector('#messages article.msg.assistant');
@@ -823,6 +831,12 @@ function switchView(view) {
   } else if (view === 'docs') {
     $('chatTitle').textContent = 'AI Docs Maker';
     if (window.initDocsView) window.initDocsView();
+  } else if (view === 'mindmap') {
+    $('chatTitle').textContent = 'AI Mind Map & Diagram Maker';
+    if (window.initMindmapView) window.initMindmapView();
+  } else if (view === 'qpaper') {
+    $('chatTitle').textContent = 'AI Question Paper Generator';
+    if (window.initQpaperView) window.initQpaperView();
   } else if (view === 'resume') {
     $('chatTitle').textContent = 'Create Your Resume';
     loadResumes();

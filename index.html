@@ -16,7 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<link rel="stylesheet" href="css/style.css?v=20">
+<link rel="stylesheet" href="css/style.css?v=22">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -151,6 +151,14 @@
       <button type="button" class="feature-btn" id="navDocs" data-view="docs">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
         <span>AI Docs Maker</span>
+      </button>
+      <button type="button" class="feature-btn" id="navMindmap" data-view="mindmap">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="9.6" y1="10.2" x2="6.6" y2="7.4"/><line x1="14.4" y1="10.2" x2="17.4" y2="7.4"/><line x1="9.6" y1="13.8" x2="6.6" y2="16.6"/><line x1="14.4" y1="13.8" x2="17.4" y2="16.6"/></svg>
+        <span>AI Mind Map &amp; Diagram</span>
+      </button>
+      <button type="button" class="feature-btn" id="navQpaper" data-view="qpaper">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>AI Question Paper</span>
       </button>
       <button type="button" class="feature-btn" id="navCareer" data-view="career">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
@@ -618,6 +626,217 @@
       </div>
     </section>
 
+    <!-- AI Mind Map & Diagram Maker Panel -->
+    <section id="panelMindmap" class="tool-panel" hidden>
+      <div class="tool-inner studio-wide">
+        <div class="tool-header">
+          <div>
+            <h2>AI Mind Map &amp; Diagram Maker</h2>
+            <p class="muted">Generate interactive mind maps, flowcharts, UML, ER, concept, and system architecture diagrams. Drag nodes, edit colors, zoom, and export PNG/SVG/PDF.</p>
+          </div>
+          <div class="btn-row">
+            <span id="mmQuotaBadge" class="pill">Quota: …</span>
+            <button type="button" class="btn" id="mmSaveBtn" disabled>Save</button>
+            <button type="button" class="btn primary" id="mmExpPngBtn" disabled>PNG</button>
+            <button type="button" class="btn" id="mmExpSvgBtn" disabled>SVG</button>
+            <button type="button" class="btn" id="mmExpPdfBtn" disabled>PDF</button>
+            <button type="button" class="btn" data-back-chat>Back</button>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <div class="card-panel">
+            <h3>Generate Diagram</h3>
+            <label class="field">Diagram Type
+              <select id="mmType">
+                <option value="mindmap">Mind Map</option>
+                <option value="flowchart">Flowchart</option>
+                <option value="uml">UML Diagram</option>
+                <option value="er">ER Diagram</option>
+                <option value="concept">Concept Map</option>
+                <option value="architecture">System Architecture</option>
+                <option value="educational">Educational Diagram</option>
+              </select>
+            </label>
+            <label class="field">Topic or Paste Study Notes
+              <textarea id="mmPrompt" rows="4" placeholder="e.g., Operating System Process Scheduling, or paste your chapter notes…"></textarea>
+            </label>
+            <label class="field">Upload Study Material (PDF, DOCX, TXT, Image)
+              <input id="mmFileInput" type="file" accept=".pdf,.docx,.txt,image/jpeg,image/png,image/webp,image/gif">
+            </label>
+            <button type="button" class="btn primary block" id="mmGenerateBtn">Generate Diagram</button>
+
+            <div class="divider-line"></div>
+            <h4>Selected Node Editor</h4>
+            <div id="mmNodeEditor" class="form-stack">
+              <div class="muted small" id="mmNoSelHint">Click any node on the canvas to edit text, color, shape, or add a child branch.</div>
+              <div id="mmSelFields" hidden class="form-stack">
+                <label class="field">Node Label<input id="mmNodeLabel" type="text"></label>
+                <label class="field">Details / Note<input id="mmNodeDetails" type="text"></label>
+                <div class="field-row-2">
+                  <label class="field">Color<input id="mmNodeColor" type="color" value="#4f46e5" style="height:38px;padding:2px"></label>
+                  <label class="field">Shape
+                    <select id="mmNodeShape">
+                      <option value="pill">Pill</option>
+                      <option value="rect">Rectangle</option>
+                      <option value="diamond">Diamond</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn sm primary" id="mmAddBranchBtn">+ Add Branch</button>
+                  <button type="button" class="btn sm danger-outline" id="mmDelNodeBtn">Delete Node</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="divider-line"></div>
+            <h4>Saved Diagrams</h4>
+            <div id="mmSavedList" class="saved-mini-list"><div class="muted small">No saved diagrams yet.</div></div>
+          </div>
+
+          <div class="card-panel mm-workspace">
+            <div class="panel-bar">
+              <h3 id="mmTitleLabel">Interactive Diagram Canvas</h3>
+              <div class="btn-row">
+                <button type="button" class="btn sm" id="mmZoomOutBtn">− Zoom</button>
+                <span id="mmZoomLabel" class="small muted">100%</span>
+                <button type="button" class="btn sm" id="mmZoomInBtn">+ Zoom</button>
+                <button type="button" class="btn sm" id="mmResetViewBtn">Reset View</button>
+              </div>
+            </div>
+            <div id="mmCanvasWrap" class="mm-canvas-wrap">
+              <svg id="mmSvg" class="mm-svg" viewBox="0 0 1080 680" xmlns="http://www.w3.org/2000/svg">
+                <text x="540" y="340" text-anchor="middle" fill="#64748b" font-size="16" font-family="Instrument Sans, sans-serif">Enter a topic or upload study notes on the left to generate an interactive diagram.</text>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI Question Paper Generator Panel -->
+    <section id="panelQpaper" class="tool-panel" hidden>
+      <div class="tool-inner studio-wide">
+        <div class="tool-header">
+          <div>
+            <h2>AI Question Paper Generator</h2>
+            <p class="muted">Create professional exam papers (Sets A, B, C) with automatic marks distribution, answer keys, solutions, editing &amp; PDF/DOCX export.</p>
+          </div>
+          <div class="btn-row">
+            <span id="qpQuotaBadge" class="pill">Quota: …</span>
+            <button type="button" class="btn" id="qpSaveBtn" disabled>Save</button>
+            <button type="button" class="btn primary" id="qpExpPdfBtn" disabled>Export PDF</button>
+            <button type="button" class="btn" id="qpExpDocxBtn" disabled>Export DOCX</button>
+            <button type="button" class="btn" data-back-chat>Back</button>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <div class="card-panel">
+            <h3>Exam Configuration</h3>
+            <label class="field">Subject<input id="qpSubject" type="text" placeholder="e.g., Data Structures & Algorithms, Physics"></label>
+            <label class="field">Topics / Paste Syllabus<textarea id="qpTopics" rows="3" placeholder="e.g., Trees, Graphs, Dynamic Programming, Hashing…"></textarea></label>
+            <label class="field">Upload Syllabus (DOCX, PDF, TXT, Image)
+              <input id="qpFileInput" type="file" accept=".pdf,.docx,.txt,image/jpeg,image/png,image/webp,image/gif">
+            </label>
+            <div class="field-row-2">
+              <label class="field">Total Marks (auto)<input id="qpMarks" type="number" min="1" max="500" value="50"></label>
+              <label class="field">Duration<input id="qpDuration" type="text" value="2 Hours"></label>
+            </div>
+            <div class="field-row-2">
+              <label class="field">Difficulty
+                <select id="qpDifficulty">
+                  <option value="Easy">Easy</option>
+                  <option value="Medium" selected>Medium</option>
+                  <option value="Hard">Hard</option>
+                  <option value="Mixed">Mixed (Board/Univ)</option>
+                </select>
+              </label>
+              <label class="field">Paper Sets
+                <select id="qpSetsCount">
+                  <option value="1">1 Set (Set A)</option>
+                  <option value="2">2 Sets (Set A &amp; B)</option>
+                  <option value="3">3 Sets (Set A, B &amp; C)</option>
+                </select>
+              </label>
+            </div>
+            <div class="field">
+              <span class="small muted">Custom Exam Pattern (Total Qs · Answer · Marks each)</span>
+              <div id="qpPatternList" class="qp-pattern-list">
+                <div class="qp-pat-head"><span>Type</span><span>Qs</span><span>Answer</span><span>Marks</span><span>Total</span></div>
+                <div class="qp-pat-row" data-qtype="mcq">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="mcq" checked><span>MCQs</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="10" title="Total questions in section">
+                  <input type="number" class="qp-att" min="1" max="50" value="10" title="Questions to answer (e.g., 8 out of 10)">
+                  <input type="number" class="qp-mk" min="1" max="100" value="1" title="Marks per question">
+                  <span class="qp-row-tot small muted">10M</span>
+                </div>
+                <div class="qp-pat-row" data-qtype="short">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="short" checked><span>Short</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="6" title="Total questions in section">
+                  <input type="number" class="qp-att" min="1" max="50" value="5" title="Questions to answer (e.g., 5 out of 6)">
+                  <input type="number" class="qp-mk" min="1" max="100" value="3" title="Marks per question">
+                  <span class="qp-row-tot small muted">15M</span>
+                </div>
+                <div class="qp-pat-row" data-qtype="long">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="long" checked><span>Long</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="4" title="Total questions in section">
+                  <input type="number" class="qp-att" min="1" max="50" value="3" title="Questions to answer">
+                  <input type="number" class="qp-mk" min="1" max="100" value="8" title="Marks per question">
+                  <span class="qp-row-tot small muted">24M</span>
+                </div>
+                <div class="qp-pat-row" data-qtype="numerical">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="numerical"><span>Numerical</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="5">
+                  <input type="number" class="qp-att" min="1" max="50" value="4">
+                  <input type="number" class="qp-mk" min="1" max="100" value="4">
+                  <span class="qp-row-tot small muted">16M</span>
+                </div>
+                <div class="qp-pat-row" data-qtype="true_false">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="true_false"><span>True/False</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="5">
+                  <input type="number" class="qp-att" min="1" max="50" value="5">
+                  <input type="number" class="qp-mk" min="1" max="100" value="1">
+                  <span class="qp-row-tot small muted">5M</span>
+                </div>
+                <div class="qp-pat-row" data-qtype="fill_blank">
+                  <label class="qp-pat-chk"><input type="checkbox" class="qp-type" value="fill_blank"><span>Fill Blanks</span></label>
+                  <input type="number" class="qp-cnt" min="1" max="50" value="5">
+                  <input type="number" class="qp-att" min="1" max="50" value="5">
+                  <input type="number" class="qp-mk" min="1" max="100" value="1">
+                  <span class="qp-row-tot small muted">5M</span>
+                </div>
+              </div>
+            </div>
+            <label class="check-row"><input type="checkbox" id="qpIncludeSol" checked><span>Include Answer Key &amp; Detailed Solutions</span></label>
+            <button type="button" class="btn primary block" id="qpGenerateBtn">Generate Question Paper</button>
+
+            <div class="divider-line"></div>
+            <h4>Saved Question Papers</h4>
+            <div id="qpSavedList" class="saved-mini-list"><div class="muted small">No saved papers yet.</div></div>
+          </div>
+
+          <div class="card-panel qp-workspace">
+            <div class="panel-bar" style="flex-wrap:wrap;gap:.5rem">
+              <div id="qpSetTabs" class="btn-row"></div>
+              <div class="btn-row">
+                <select id="qpExportMode" style="width:auto">
+                  <option value="paper">Export: Question Paper Only</option>
+                  <option value="key">Export: Answer Key &amp; Solutions</option>
+                  <option value="both">Export: Paper + Solutions</option>
+                </select>
+                <button type="button" class="btn sm" id="qpToggleAnswersBtn" hidden>Show Answers</button>
+              </div>
+            </div>
+            <div id="qpPaperBody" class="qp-body">
+              <div class="muted" style="text-align:center;padding:3rem 1rem">Configure your exam on the left and click <strong>Generate Question Paper</strong>.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- User Settings Panel (Profile, Billing Status, Delete Account) -->
     <section id="panelSettings" class="tool-panel" hidden>
       <div class="tool-inner settings-inner">
@@ -802,7 +1021,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
-<script src="js/app.js?v=35"></script>
-<script src="js/studio.js?v=5"></script>
+<script src="js/app.js?v=36"></script>
+<script src="js/studio.js?v=7"></script>
 </body>
 </html>

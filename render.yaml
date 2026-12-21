@@ -38,6 +38,10 @@ services:
         value: openai/gpt-oss-20b
       - key: GROQ_EXTRA_FALLBACK_MODEL
         value: qwen/qwen3.8-27b
+      - key: OLLAMA_API_KEY
+        sync: false
+      - key: OLLAMA_MODEL
+        value: deepseek-v4.1-flash
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: ADMIN_EMAIL

@@ -1235,7 +1235,19 @@ _study_bp, _study_helpers = create_study_planner_blueprint(
 app.register_blueprint(_study_bp)
 _study_helpers["start_reminder_worker"]()
 
-# Register AI Studio blueprint (AI PPT Maker, AI Docs Maker, AI Translator, Q&A -> DOCX/PDF Converter)
+def _extract_text_from_image(mime_type: str, b64_data: str) -> str:
+    """Use Gemini Vision to transcribe syllabus / study notes from an uploaded image."""
+    history = [
+        {
+            "role": "user",
+            "content": "Extract and transcribe all readable syllabus text, headings, topics, and bullet points from this image accurately. Return plain text only.",
+            "image": {"mime_type": mime_type, "data": b64_data},
+        }
+    ]
+    return call_gemini(history, "study", use_vision=True)
+
+
+# Register AI Studio blueprint (AI PPT Maker, AI Docs Maker, Mind Map, Question Paper, Q&A Converter)
 _studio_bp, _studio_helpers = create_ai_studio_blueprint(
     db=db,
     users_col=users_col,
@@ -1245,6 +1257,7 @@ _studio_bp, _studio_helpers = create_ai_studio_blueprint(
     get_settings=_feature_helpers["get_settings"],
     get_plan_map=_feature_helpers["get_plan_map"],
     call_image_fn=_call_pollinations_image,
+    extract_image_text_fn=_extract_text_from_image,
 )
 app.register_blueprint(_studio_bp)
 

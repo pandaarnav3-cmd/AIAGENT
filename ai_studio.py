@@ -17,7 +17,12 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Inches, Pt, RGBColor
 from flask import Blueprint, Response, g, jsonify, request, send_file
-from math_fmt import format_math_in_text, latex_to_unicode, unicode_scripts_to_reportlab_xml
+from math_fmt import (
+    format_math_in_text,
+    latex_to_unicode,
+    split_docx_math_runs,
+    unicode_scripts_to_reportlab_xml,
+)
 from pypdf import PdfReader
 from pymongo import DESCENDING
 from pymongo.errors import PyMongoError
@@ -126,25 +131,41 @@ def _extract_uploaded_text(filename: str, raw_bytes: bytes) -> str:
         return ""
 
 
-def _read_request_file_text(data: dict) -> tuple:
-    """Support either multipart file upload or base64 JSON {file_name, file_data}."""
+def _read_request_file_text(data: dict, extract_image_text_fn=None) -> tuple:
+    """Support either multipart file upload or base64 JSON {file_name, file_data} for PDF, DOCX, TXT, and Images."""
+    fname = ""
+    raw = b""
+    mime_hint = ""
     if request.files and "file" in request.files:
         f = request.files["file"]
         fname = f.filename or "upload.txt"
         raw = f.read()
-        if len(raw) > 7 * 1024 * 1024:
-            raise ValueError("Uploaded file must be under 7 MB.")
-        return fname, _extract_uploaded_text(fname, raw)
-    fname = (data.get("file_name") or "").strip()
-    b64 = (data.get("file_data") or "").strip()
-    if fname and b64:
-        if "," in b64 and b64.startswith("data:"):
-            b64 = b64.split(",", 1)[1]
-        raw = base64.b64decode(b64)
-        if len(raw) > 7 * 1024 * 1024:
-            raise ValueError("Uploaded file must be under 7 MB.")
-        return fname, _extract_uploaded_text(fname, raw)
-    return "", ""
+        mime_hint = (f.mimetype or "").lower()
+    else:
+        fname = (data.get("file_name") or "").strip()
+        b64 = (data.get("file_data") or "").strip()
+        if fname and b64:
+            if "," in b64 and b64.startswith("data:"):
+                hdr, b64 = b64.split(",", 1)
+                mime_hint = hdr[5:].split(";", 1)[0].strip().lower()
+            raw = base64.b64decode(b64)
+
+    if not raw:
+        return "", ""
+    if len(raw) > 7 * 1024 * 1024:
+        raise ValueError("Uploaded file must be under 7 MB.")
+
+    ext = (fname.rsplit(".", 1)[-1] if "." in (fname or "") else "").lower()
+    is_img = mime_hint.startswith("image/") or ext in ("png", "jpg", "jpeg", "webp", "gif")
+    if is_img:
+        if not extract_image_text_fn:
+            raise ValueError("Image OCR is not configured on the server.")
+        if not mime_hint.startswith("image/"):
+            mime_hint = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext or 'png'}"
+        text = extract_image_text_fn(mime_hint, base64.b64encode(raw).decode("ascii"))
+        return fname, (text or "").strip()
+
+    return fname, _extract_uploaded_text(fname, raw)
 
 
 def _extract_json_block(text: str):
@@ -154,12 +175,12 @@ def _extract_json_block(text: str):
         raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
         raw = re.sub(r"\s*```$", "", raw)
     try:
-        return json.loads(raw)
+        return json.loads(raw, strict=False)
     except Exception:
         pass
     m = re.search(r"\{[\s\S]*\}", raw)
     if m:
-        return json.loads(m.group(0))
+        return json.loads(m.group(0), strict=False)
     raise ValueError("AI did not return valid JSON.")
 
 
@@ -467,6 +488,9 @@ def _register_unicode_pdf_font() -> tuple:
 
     candidates = [
         ("DejaVuSans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ("DejaVuSansUsr", "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
+        ("FreeSans", "/usr/share/fonts/truetype/freefont/FreeSans.ttf", "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+        ("NotoSans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
         ("ArialUnicode", "/Library/Fonts/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"),
         ("ArialUnicodeSys", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
         ("LiberationSans", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
@@ -522,6 +546,37 @@ def _add_word_page_number_field(paragraph):
     fld2 = OxmlElement("w:fldSimple")
     fld2.set(qn("w:instr"), "NUMPAGES")
     paragraph._p.append(fld2)
+
+
+def _add_docx_math_runs(
+    paragraph,
+    text: str,
+    *,
+    font_name=None,
+    size_pt=None,
+    color_rgb=None,
+    bold: bool = False,
+    italic: bool = False,
+):
+    """Add runs to a python-docx paragraph with native Word superscript/subscript formatting."""
+    for kind, chunk in split_docx_math_runs(text or ""):
+        if not chunk:
+            continue
+        r = paragraph.add_run(chunk)
+        if font_name:
+            r.font.name = font_name
+        if size_pt is not None:
+            r.font.size = Pt(size_pt)
+        if color_rgb is not None:
+            r.font.color.rgb = color_rgb
+        if bold:
+            r.bold = True
+        if italic:
+            r.italic = True
+        if kind == "sup":
+            r.font.superscript = True
+        elif kind == "sub":
+            r.font.subscript = True
 
 
 def _build_docx_bytes(
@@ -587,20 +642,26 @@ def _build_docx_bytes(
             pPr = p._p.get_or_add_pPr()
             pPr.append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="F1F5F9"/>'))
             pPr.append(parse_xml(f'<w:pBdr {nsdecls("w")}><w:left w:val="single" w:sz="12" w:space="8" w:color="4F46E5"/></w:pBdr>'))
-            r = p.add_run(b["text"])
-            r.font.name = "Cambria Math"
-            r.font.size = Pt(12)
-            r.font.color.rgb = RGBColor(15, 23, 42)
+            _add_docx_math_runs(
+                p,
+                b["text"],
+                font_name="Cambria Math",
+                size_pt=12,
+                color_rgb=RGBColor(15, 23, 42),
+            )
         elif t == "p":
-            p = doc.add_paragraph(b["text"])
+            p = doc.add_paragraph()
             p.paragraph_format.space_after = Pt(6)
             p.paragraph_format.line_spacing = 1.2
+            _add_docx_math_runs(p, b["text"])
         elif t == "ul":
             for item in b["items"]:
-                doc.add_paragraph(item, style="List Bullet")
+                p = doc.add_paragraph(style="List Bullet")
+                _add_docx_math_runs(p, item)
         elif t == "ol":
             for item in b["items"]:
-                doc.add_paragraph(item, style="List Number")
+                p = doc.add_paragraph(style="List Number")
+                _add_docx_math_runs(p, item)
         elif t == "table":
             rows = b["rows"]
             max_cols = max((len(r) for r in rows), default=0)
@@ -609,7 +670,10 @@ def _build_docx_bytes(
                 tbl.style = "Light Grid Accent 1"
                 for ri, row in enumerate(rows):
                     for ci in range(max_cols):
-                        tbl.cell(ri, ci).text = row[ci] if ci < len(row) else ""
+                        cell_txt = row[ci] if ci < len(row) else ""
+                        cp = tbl.cell(ri, ci).paragraphs[0]
+                        cp.text = ""
+                        _add_docx_math_runs(cp, cell_txt)
                 doc.add_paragraph("")
         elif t == "img":
             raw_img = _fetch_image_bytes(b["src"])
@@ -825,21 +889,13 @@ def _add_inline_md_runs_docx(paragraph, text: str, base_rgb=RGBColor(30, 41, 59)
         if not part:
             continue
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
-            r = paragraph.add_run(part[2:-2])
-            r.bold = True
-            r.font.color.rgb = RGBColor(15, 23, 42)
+            _add_docx_math_runs(paragraph, part[2:-2], size_pt=size_pt, color_rgb=RGBColor(15, 23, 42), bold=True)
         elif part.startswith("*") and part.endswith("*") and len(part) > 2:
-            r = paragraph.add_run(part[1:-1])
-            r.italic = True
-            r.font.color.rgb = base_rgb
+            _add_docx_math_runs(paragraph, part[1:-1], size_pt=size_pt, color_rgb=base_rgb, italic=True)
         elif part.startswith("`") and part.endswith("`") and len(part) > 2:
-            r = paragraph.add_run(part[1:-1])
-            r.font.name = "Consolas"
-            r.font.color.rgb = RGBColor(79, 70, 229)
+            _add_docx_math_runs(paragraph, part[1:-1], font_name="Consolas", size_pt=size_pt, color_rgb=RGBColor(79, 70, 229))
         else:
-            r = paragraph.add_run(part)
-            r.font.color.rgb = base_rgb
-        r.font.size = Pt(size_pt)
+            _add_docx_math_runs(paragraph, part, size_pt=size_pt, color_rgb=base_rgb)
 
 
 def _build_career_docx_bytes(data: dict) -> bytes:
@@ -1335,27 +1391,77 @@ def create_ai_studio_blueprint(
     get_settings,
     get_plan_map,
     call_image_fn=None,
+    extract_image_text_fn=None,
 ):
     bp = Blueprint("ai_studio", __name__)
     ppt_col = db["pilot_presentations"]
     docs_col = db["pilot_documents"]
-    trans_col = db["pilot_translations"]
     conv_col = db["pilot_doc_conversions"]
+    mindmap_col = db["pilot_mindmaps"]
+    qpaper_col = db["pilot_question_papers"]
+
+    def _call_ollama_for_studio(prompt: str):
+        """Use OLLAMA_API_KEY exclusively for Mind Map & Question Paper (no Gemini/Groq fallback)."""
+        ollama_key = os.environ.get("OLLAMA_API_KEY", "").strip()
+        ollama_model = os.environ.get("OLLAMA_MODEL", "deepseek-v4.1-flash").strip() or "deepseek-v4.1-flash"
+        if not ollama_key:
+            raise RuntimeError("OLLAMA_API_KEY is not configured.")
+        last_err = "Unknown Ollama API error"
+        for model_name in dict.fromkeys([ollama_model, "gpt-oss:120b"]):
+            try:
+                resp = requests.post(
+                    "https://ollama.com/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {ollama_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model_name,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.4,
+                    },
+                    timeout=45,
+                )
+                if resp.ok:
+                    content = (
+                        (resp.json().get("choices") or [{}])[0]
+                        .get("message", {})
+                        .get("content", "")
+                        .strip()
+                    )
+                    if content:
+                        return content, f"Ollama ({model_name})"
+                    last_err = f"Ollama ({model_name}) returned an empty response."
+                else:
+                    msg = resp.text[:220]
+                    try:
+                        err_json = resp.json()
+                        msg = (err_json.get("error") or {}).get("message") or msg
+                    except Exception:
+                        pass
+                    last_err = f"Ollama ({model_name}) HTTP {resp.status_code}: {msg}"
+                    print(f"[ollama-studio] {last_err}")
+            except Exception as exc:
+                last_err = f"Ollama ({model_name}) error: {exc}"
+                print(f"[ollama-studio] {last_err}")
+        raise RuntimeError(last_err)
 
     def ensure_studio_indexes():
         try:
             ppt_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
             docs_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
-            trans_col.create_index([("user_id", 1), ("created_at", DESCENDING)])
             conv_col.create_index([("user_id", 1), ("created_at", DESCENDING)])
+            mindmap_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
+            qpaper_col.create_index([("user_id", 1), ("updated_at", DESCENDING)])
         except PyMongoError as exc:
             print(f"Warning: studio index error: {exc}")
 
     def delete_user_studio_data(uid):
         ppt_col.delete_many({"user_id": uid})
         docs_col.delete_many({"user_id": uid})
-        trans_col.delete_many({"user_id": uid})
         conv_col.delete_many({"user_id": uid})
+        mindmap_col.delete_many({"user_id": uid})
+        qpaper_col.delete_many({"user_id": uid})
         db["pilot_studio_usage"].delete_many({"user_id": uid})
 
     studio_usage_col = db["pilot_studio_usage"]
@@ -1363,6 +1469,8 @@ def create_ai_studio_blueprint(
         "ppt": ("ppt_maker_enabled", "ppt_default_limit", "ppt_limit_override", "ppt_used", "AI PPT Maker", 5),
         "docs": ("docs_maker_enabled", "docs_default_limit", "docs_limit_override", "docs_used", "AI Docs Maker", 10),
         "career": ("career_advisor_enabled", "career_default_limit", "career_limit_override", "career_used", "Career & Skill Advisor", 10),
+        "mindmap": ("mindmap_enabled", "mindmap_default_limit", "mindmap_limit_override", "mindmap_used", "AI Mind Map & Diagram Maker", 10),
+        "qpaper": ("qpaper_enabled", "qpaper_default_limit", "qpaper_limit_override", "qpaper_used", "AI Question Paper Generator", 10),
     }
 
     def get_tool_quota(user: dict, tool: str, settings=None) -> dict:
@@ -1575,6 +1683,8 @@ def create_ai_studio_blueprint(
             {
                 "ppt_maker_enabled": bool(s.get("ppt_maker_enabled", True)),
                 "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
+                "mindmap_enabled": bool(s.get("mindmap_enabled", True)),
+                "qpaper_enabled": bool(s.get("qpaper_enabled", True)),
                 "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
                 "google_drive_enabled": drive_ok,
                 "doc_templates": DOC_TEMPLATES,
@@ -1590,6 +1700,8 @@ def create_ai_studio_blueprint(
                 "ppt": get_tool_quota(g.user, "ppt", settings=s),
                 "docs": get_tool_quota(g.user, "docs", settings=s),
                 "career": get_tool_quota(g.user, "career", settings=s),
+                "mindmap": get_tool_quota(g.user, "mindmap", settings=s),
+                "qpaper": get_tool_quota(g.user, "qpaper", settings=s),
                 "qa_convert": get_doc_convert_status(g.user, settings=s),
             }
         )
@@ -1639,7 +1751,7 @@ def create_ai_studio_blueprint(
         slide_count = max(5, min(30, slide_count))
 
         try:
-            fname, extracted = _read_request_file_text(data)
+            fname, extracted = _read_request_file_text(data, extract_image_text_fn=extract_image_text_fn)
         except Exception as exc:
             return jsonify({"error": f"Could not read uploaded file: {exc}"}), 400
 
@@ -2083,6 +2195,511 @@ def create_ai_studio_blueprint(
             as_attachment=True,
             download_name=_safe_filename(f"{role}_Career_Roadmap", fmt),
         )
+
+    # ==========================================================
+    # MODULE 5: AI MIND MAP & DIAGRAM MAKER (Ollama -> Gemini/Groq fallback)
+    # ==========================================================
+    def _serialize_mindmap(doc: dict) -> dict:
+        return {
+            "id": str(doc["_id"]),
+            "title": doc.get("title", "Untitled Diagram"),
+            "diagram_type": doc.get("diagram_type", "mindmap"),
+            "nodes": doc.get("nodes", []),
+            "edges": doc.get("edges", []),
+            "provider": doc.get("provider", ""),
+            "updated_at": _iso(doc.get("updated_at")),
+            "created_at": _iso(doc.get("created_at")),
+        }
+
+    @bp.get("/api/studio/mindmap")
+    @require_auth
+    def list_mindmaps():
+        docs = mindmap_col.find({"user_id": g.user["_id"]}).sort("updated_at", DESCENDING).limit(40)
+        return jsonify({"diagrams": [_serialize_mindmap(d) for d in docs]})
+
+    @bp.post("/api/studio/mindmap/generate")
+    @require_auth
+    def generate_mindmap():
+        s = get_settings()
+        q = get_tool_quota(g.user, "mindmap", settings=s)
+        if not q["enabled"]:
+            return jsonify({"error": q["reason"], "quota": q}), 403
+        if not q["can_use"]:
+            return jsonify({"error": q["reason"], "quota": q}), 429
+
+        data = request.get_json(silent=True) or {}
+        prompt = (data.get("prompt") or "").strip()
+        diagram_type = (data.get("diagram_type") or "mindmap").strip().lower()
+        try:
+            fname, extracted = _read_request_file_text(data, extract_image_text_fn=extract_image_text_fn)
+        except Exception as exc:
+            return jsonify({"error": f"Could not read uploaded file: {exc}"}), 400
+        if not prompt and not extracted:
+            return jsonify({"error": "Enter a topic, paste notes, or upload study material."}), 400
+
+        type_labels = {
+            "mindmap": "Hierarchical Mind Map",
+            "flowchart": "Process Flowchart",
+            "uml": "UML Class / Sequence Diagram",
+            "er": "Entity-Relationship (ER) Diagram",
+            "concept": "Concept Map",
+            "architecture": "System Architecture Diagram",
+            "educational": "Educational Study Diagram",
+        }
+        d_label = type_labels.get(diagram_type, "Structured Educational Diagram")
+        source_text = f"\n\nStudy Material ({fname}):\n{extracted[:8000]}" if extracted else ""
+
+        sys_prompt = (
+            f"Create a clear, structured, well-organized **{d_label}** on the topic/notes below.\n"
+            f"Topic / Notes: {prompt or 'Summarize the attached study material into a diagram.'}{source_text}\n\n"
+            "Return STRICT JSON ONLY (no prose outside JSON) in this exact format:\n"
+            "{\n"
+            '  "title": "Short Diagram Title",\n'
+            '  "nodes": [\n'
+            '    {"id": "n1", "label": "Central Topic", "level": 0, "color": "#4f46e5", "shape": "pill", "details": "1-line note"}\n'
+            "  ],\n"
+            '  "edges": [\n'
+            '    {"id": "e1", "from": "n1", "to": "n2", "label": "optional relation"}\n'
+            "  ]\n"
+            "}\n"
+            "Guidelines:\n"
+            "- Include 9 to 18 concise, meaningful nodes (labels 2–6 words max).\n"
+            "- Level 0 is the root/start node; levels 1, 2, 3 are branches/steps/components.\n"
+            "- Use distinct pleasant hex colors (#4f46e5, #0891b2, #059669, #7c3aed, #ea580c, #db2777) by branch.\n"
+            "- Shapes allowed: 'pill', 'rect', 'diamond' (for flowchart decisions)."
+        )
+        try:
+            raw_reply, provider = _call_ollama_for_studio(sys_prompt)
+            parsed = _extract_json_block(raw_reply)
+        except Exception as exc:
+            return jsonify({"error": f"Failed to generate diagram: {exc}"}), 502
+
+        raw_nodes = parsed.get("nodes") or []
+        raw_edges = parsed.get("edges") or []
+        if not isinstance(raw_nodes, list) or not raw_nodes:
+            return jsonify({"error": "AI returned an empty diagram. Please try again."}), 502
+
+        # Compute clean initial (x, y) layout so nodes never overlap on first render
+        palette = ["#4f46e5", "#0891b2", "#059669", "#7c3aed", "#ea580c", "#db2777"]
+        nodes = []
+        by_level = {}
+        for idx, n in enumerate(raw_nodes[:28]):
+            if not isinstance(n, dict):
+                continue
+            nid = str(n.get("id") or f"n{idx + 1}")
+            lvl = max(0, min(4, int(n.get("level") or (0 if idx == 0 else 1))))
+            item = {
+                "id": nid,
+                "label": str(n.get("label") or f"Node {idx + 1}").strip()[:80],
+                "level": lvl,
+                "color": str(n.get("color") or palette[idx % len(palette)]).strip(),
+                "shape": str(n.get("shape") or ("pill" if lvl == 0 else "rect")).strip(),
+                "details": str(n.get("details") or "").strip()[:200],
+                "x": 500,
+                "y": 320,
+            }
+            nodes.append(item)
+            by_level.setdefault(lvl, []).append(item)
+
+        if diagram_type in ("flowchart", "uml", "architecture"):
+            # Left-to-right / top-to-bottom layered layout
+            levels = sorted(by_level.keys())
+            for li, lvl in enumerate(levels):
+                grp = by_level[lvl]
+                y = 95 + li * 135
+                span = max(1, len(grp))
+                step_x = 920 / (span + 1)
+                for gi, node in enumerate(grp):
+                    node["x"] = int(80 + step_x * (gi + 1))
+                    node["y"] = int(y)
+        else:
+            # Radial mind map layout around root
+            import math
+            roots = by_level.get(0) or [nodes[0]]
+            roots[0]["x"] = 540
+            roots[0]["y"] = 340
+            ring_nodes = [n for n in nodes if n is not roots[0]]
+            for i, node in enumerate(ring_nodes):
+                lvl = max(1, node["level"])
+                angle = (2 * math.pi * i) / max(1, len(ring_nodes))
+                radius = 185 if lvl == 1 else (305 if lvl == 2 else 390)
+                node["x"] = int(540 + radius * math.cos(angle))
+                node["y"] = int(340 + radius * 0.72 * math.sin(angle))
+
+        node_ids = {n["id"] for n in nodes}
+        edges = []
+        for idx, e in enumerate(raw_edges[:40]):
+            if not isinstance(e, dict):
+                continue
+            src = str(e.get("from") or "")
+            dst = str(e.get("to") or "")
+            if src in node_ids and dst in node_ids and src != dst:
+                edges.append(
+                    {
+                        "id": str(e.get("id") or f"e{idx + 1}"),
+                        "from": src,
+                        "to": dst,
+                        "label": str(e.get("label") or "").strip()[:40],
+                    }
+                )
+
+        now = _utc_now()
+        doc = {
+            "user_id": g.user["_id"],
+            "title": str(parsed.get("title") or prompt[:60] or "AI Diagram").strip()[:120],
+            "diagram_type": diagram_type,
+            "nodes": nodes,
+            "edges": edges,
+            "provider": provider,
+            "created_at": now,
+            "updated_at": now,
+        }
+        ins = mindmap_col.insert_one(doc)
+        doc["_id"] = ins.inserted_id
+        increment_tool_usage(g.user["_id"], "mindmap")
+        return jsonify({"diagram": _serialize_mindmap(doc), "quota": get_tool_quota(g.user, "mindmap", settings=s)}), 201
+
+    @bp.put("/api/studio/mindmap/<mid>")
+    @require_auth
+    def update_mindmap(mid):
+        oid = parse_object_id(mid)
+        if not oid:
+            return jsonify({"error": "Diagram not found."}), 404
+        existing = mindmap_col.find_one({"_id": oid, "user_id": g.user["_id"]})
+        if not existing:
+            return jsonify({"error": "Diagram not found."}), 404
+        data = request.get_json(silent=True) or {}
+        updates = {"updated_at": _utc_now()}
+        for k in ("title", "diagram_type"):
+            if k in data:
+                updates[k] = str(data.get(k) or "").strip()
+        if isinstance(data.get("nodes"), list):
+            updates["nodes"] = data["nodes"][:40]
+        if isinstance(data.get("edges"), list):
+            updates["edges"] = data["edges"][:60]
+        mindmap_col.update_one({"_id": oid}, {"$set": updates})
+        return jsonify({"diagram": _serialize_mindmap(mindmap_col.find_one({"_id": oid}))})
+
+    @bp.delete("/api/studio/mindmap/<mid>")
+    @require_auth
+    def delete_mindmap(mid):
+        oid = parse_object_id(mid)
+        if not oid:
+            return jsonify({"error": "Diagram not found."}), 404
+        res = mindmap_col.delete_one({"_id": oid, "user_id": g.user["_id"]})
+        if res.deleted_count == 0:
+            return jsonify({"error": "Diagram not found."}), 404
+        return jsonify({"ok": True})
+
+    @bp.post("/api/studio/mindmap/export-pdf")
+    @require_auth
+    def export_mindmap_pdf():
+        from reportlab.lib.pagesizes import landscape
+        data = request.get_json(silent=True) or {}
+        title = (data.get("title") or "PANDAOX Diagram").strip()
+        img_data = (data.get("png_data") or "").strip()
+        buf = io.BytesIO()
+        page_sz = landscape(A4)
+        doc = SimpleDocTemplate(buf, pagesize=page_sz, leftMargin=0.45 * inch, rightMargin=0.45 * inch, topMargin=0.45 * inch, bottomMargin=0.45 * inch, title=title)
+        pf, pfb = _register_unicode_pdf_font()
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph(html_lib.escape(title), ParagraphStyle("MMT", parent=styles["Title"], fontName=pfb, fontSize=16, textColor=colors.HexColor("#1e293b"), spaceAfter=8)),
+        ]
+        raw_img = _fetch_image_bytes(img_data)
+        if raw_img:
+            story.append(RLImage(io.BytesIO(raw_img), width=10.4 * inch, height=6.5 * inch, kind="proportional"))
+        else:
+            nodes = data.get("nodes") or []
+            for n in nodes:
+                story.append(Paragraph(f"• {html_lib.escape(str(n.get('label', '')))}", ParagraphStyle("MMN", parent=styles["Normal"], fontName=pf, fontSize=10.5)))
+        doc.build(story)
+        return send_file(io.BytesIO(buf.getvalue()), mimetype="application/pdf", as_attachment=True, download_name=_safe_filename(title, "pdf"))
+
+    # ==========================================================
+    # MODULE 6: AI QUESTION PAPER GENERATOR (Ollama -> Gemini/Groq fallback)
+    # ==========================================================
+    def _serialize_qpaper(doc: dict) -> dict:
+        return {
+            "id": str(doc["_id"]),
+            "subject": doc.get("subject", "Examination Paper"),
+            "topics": doc.get("topics", ""),
+            "total_marks": int(doc.get("total_marks", 100)),
+            "duration": doc.get("duration", "3 Hours"),
+            "difficulty": doc.get("difficulty", "Medium"),
+            "sets": doc.get("sets", []),
+            "provider": doc.get("provider", ""),
+            "updated_at": _iso(doc.get("updated_at")),
+            "created_at": _iso(doc.get("created_at")),
+        }
+
+    @bp.get("/api/studio/qpaper")
+    @require_auth
+    def list_qpapers():
+        docs = qpaper_col.find({"user_id": g.user["_id"]}).sort("updated_at", DESCENDING).limit(40)
+        return jsonify({"papers": [_serialize_qpaper(d) for d in docs]})
+
+    @bp.post("/api/studio/qpaper/generate")
+    @require_auth
+    def generate_qpaper():
+        s = get_settings()
+        q = get_tool_quota(g.user, "qpaper", settings=s)
+        if not q["enabled"]:
+            return jsonify({"error": q["reason"], "quota": q}), 403
+        if not q["can_use"]:
+            return jsonify({"error": q["reason"], "quota": q}), 429
+
+        data = request.get_json(silent=True) or {}
+        subject = (data.get("subject") or "").strip()
+        topics = (data.get("topics") or "").strip()
+        difficulty = (data.get("difficulty") or "Medium").strip()
+        duration = (data.get("duration") or "3 Hours").strip()
+        raw_pattern = data.get("pattern")
+        qtypes = data.get("question_types") or ["mcq", "short", "long"]
+        if not isinstance(qtypes, list) or not qtypes:
+            qtypes = ["mcq", "short", "long"]
+        try:
+            total_marks = max(1, min(500, int(data.get("total_marks") or 50)))
+        except (TypeError, ValueError):
+            total_marks = 50
+        try:
+            sets_count = max(1, min(3, int(data.get("sets_count") or 1)))
+        except (TypeError, ValueError):
+            sets_count = 1
+        include_solutions = bool(data.get("include_solutions", True))
+
+        try:
+            fname, extracted = _read_request_file_text(data, extract_image_text_fn=extract_image_text_fn)
+        except Exception as exc:
+            return jsonify({"error": f"Could not read syllabus file: {exc}"}), 400
+        if not subject and not topics and not extracted:
+            return jsonify({"error": "Enter a subject, topics, or upload a syllabus (DOCX, PDF, TXT, or Image)."}), 400
+
+        set_labels = ["Set A", "Set B", "Set C"][:sets_count]
+        type_names = {
+            "mcq": "Multiple Choice Questions (MCQ with 4 options)",
+            "short": "Short Answer Questions",
+            "long": "Long / Descriptive Answer Questions",
+            "numerical": "Numerical / Problem-Solving Questions",
+            "true_false": "True / False Questions",
+            "fill_blank": "Fill in the Blanks",
+        }
+
+        # Support custom per-type pattern rows:
+        # [{type, count, attempt, marks_each}] e.g. 10 MCQs, answer any 8, 2 marks each = 16 marks
+        pattern_rows = []
+        if isinstance(raw_pattern, list) and raw_pattern:
+            for item in raw_pattern:
+                if not isinstance(item, dict):
+                    continue
+                tkey = str(item.get("type") or "short").strip().lower()
+                cnt = max(1, min(50, int(item.get("count") or 5)))
+                att = max(1, min(cnt, int(item.get("attempt") or cnt)))
+                meach = max(1, min(100, int(item.get("marks_each") or 2)))
+                pattern_rows.append({"type": tkey, "count": cnt, "attempt": att, "marks_each": meach})
+
+        if pattern_rows:
+            total_marks = sum(r["attempt"] * r["marks_each"] for r in pattern_rows)
+            pat_lines = []
+            for idx_r, r in enumerate(pattern_rows):
+                sec_letter = chr(65 + idx_r)
+                tname = type_names.get(r["type"], r["type"])
+                eff = r["attempt"] * r["marks_each"]
+                choice_txt = f"Answer any {r['attempt']} out of {r['count']}" if r["attempt"] < r["count"] else f"Answer all {r['count']}"
+                pat_lines.append(
+                    f"- Section {sec_letter} ({tname}, type='{r['type']}'): Generate EXACTLY {r['count']} questions, {r['marks_each']} marks each. "
+                    f"Section instruction: '{choice_txt} ({r['marks_each']} Marks each = {eff} Marks)'."
+                )
+            pattern_instr = "STRICT SECTION PATTERN (follow exact counts, choices & marks):\n" + "\n".join(pat_lines)
+        else:
+            chosen_types = ", ".join(type_names.get(t, t) for t in qtypes)
+            pattern_instr = f"Question Types to Include: {chosen_types}\nTotal Marks per Set: {total_marks} (sections' question marks MUST sum to EXACTLY {total_marks})"
+
+        syl_block = f"\n\nUploaded Syllabus ({fname}):\n{extracted[:8000]}" if extracted else ""
+
+        sys_prompt = (
+            f"Create a professional academic examination question paper with {sets_count} distinct parallel paper set(s): {', '.join(set_labels)}.\n"
+            f"Subject: {subject or 'General Subject'}\n"
+            f"Topics / Syllabus: {topics or 'Use attached syllabus'}\n"
+            f"Total Marks per Set: {total_marks}\n"
+            f"Duration: {duration}\n"
+            f"Difficulty: {difficulty}\n"
+            f"{pattern_instr}\n"
+            f"Include Answer Key & Detailed Solutions: {'Yes' if include_solutions else 'Brief answer key only'}{syl_block}\n\n"
+            "Return STRICT JSON ONLY (no prose outside JSON):\n"
+            "{\n"
+            '  "subject": "Subject Name",\n'
+            '  "sets": [\n'
+            "    {\n"
+            '      "set_name": "Set A",\n'
+            '      "instructions": "General exam instructions...",\n'
+            '      "sections": [\n'
+            "        {\n"
+            '          "title": "Section A – Multiple Choice Questions",\n'
+            '          "section_instruction": "Answer any 8 out of 10 questions (2 Marks each = 16 Marks)",\n'
+            '          "questions": [\n'
+            "            {\n"
+            '              "id": "q1",\n'
+            '              "type": "mcq",\n'
+            '              "question": "Question text (use $...$ for any math formulas)",\n'
+            '              "options": ["A) ...", "B) ...", "C) ...", "D) ..."],\n'
+            '              "marks": 2,\n'
+            '              "answer": "Correct option / short answer",\n'
+            '              "solution": "Step-by-step explanation"\n'
+            "            }\n"
+            "          ]\n"
+            "        }\n"
+            "      ]\n"
+            "    }\n"
+            "  ]\n"
+            "}"
+        )
+        try:
+            raw_reply, provider = _call_ollama_for_studio(sys_prompt)
+            parsed = _extract_json_block(raw_reply)
+        except Exception as exc:
+            return jsonify({"error": f"Failed to generate question paper: {exc}"}), 502
+
+        sets = parsed.get("sets") or []
+        if not isinstance(sets, list) or not sets:
+            return jsonify({"error": "AI returned an empty question paper. Please try again."}), 502
+
+        now = _utc_now()
+        doc = {
+            "user_id": g.user["_id"],
+            "subject": str(parsed.get("subject") or subject or "Examination Paper").strip()[:120],
+            "topics": topics[:500],
+            "total_marks": total_marks,
+            "duration": duration,
+            "difficulty": difficulty,
+            "sets": sets[:3],
+            "provider": provider,
+            "created_at": now,
+            "updated_at": now,
+        }
+        ins = qpaper_col.insert_one(doc)
+        doc["_id"] = ins.inserted_id
+        increment_tool_usage(g.user["_id"], "qpaper")
+        return jsonify({"paper": _serialize_qpaper(doc), "quota": get_tool_quota(g.user, "qpaper", settings=s)}), 201
+
+    @bp.post("/api/studio/qpaper/regenerate-question")
+    @require_auth
+    def regenerate_single_question():
+        s = get_settings()
+        if not bool(s.get("qpaper_enabled", True)):
+            return jsonify({"error": "AI Question Paper Generator is disabled."}), 403
+        data = request.get_json(silent=True) or {}
+        subject = (data.get("subject") or "").strip()
+        topics = (data.get("topics") or "").strip()
+        qtype = (data.get("type") or "short").strip()
+        marks = int(data.get("marks") or 2)
+        difficulty = (data.get("difficulty") or "Medium").strip()
+        old_q = (data.get("old_question") or "").strip()
+
+        prompt = (
+            f"Generate ONE brand-new replacement exam question.\n"
+            f"Subject: {subject} | Topics: {topics} | Type: {qtype} | Marks: {marks} | Difficulty: {difficulty}\n"
+            f"Must be different from: {old_q}\n"
+            'Return STRICT JSON ONLY: {"type":"' + qtype + '","question":"...","options":["A) ...","B) ...","C) ...","D) ..."],"marks":' + str(marks) + ',"answer":"...","solution":"..."}'
+            "\n(Set options to [] if not MCQ.)"
+        )
+        try:
+            raw, _ = _call_ollama_for_studio(prompt)
+            qobj = _extract_json_block(raw)
+            return jsonify({"question": qobj})
+        except Exception as exc:
+            return jsonify({"error": f"Could not regenerate question: {exc}"}), 502
+
+    @bp.put("/api/studio/qpaper/<qpid>")
+    @require_auth
+    def update_qpaper(qpid):
+        oid = parse_object_id(qpid)
+        if not oid:
+            return jsonify({"error": "Question paper not found."}), 404
+        existing = qpaper_col.find_one({"_id": oid, "user_id": g.user["_id"]})
+        if not existing:
+            return jsonify({"error": "Question paper not found."}), 404
+        data = request.get_json(silent=True) or {}
+        updates = {"updated_at": _utc_now()}
+        for k in ("subject", "topics", "duration", "difficulty"):
+            if k in data:
+                updates[k] = str(data.get(k) or "").strip()
+        if "total_marks" in data:
+            updates["total_marks"] = int(data["total_marks"])
+        if isinstance(data.get("sets"), list):
+            updates["sets"] = data["sets"][:3]
+        qpaper_col.update_one({"_id": oid}, {"$set": updates})
+        return jsonify({"paper": _serialize_qpaper(qpaper_col.find_one({"_id": oid}))})
+
+    @bp.delete("/api/studio/qpaper/<qpid>")
+    @require_auth
+    def delete_qpaper(qpid):
+        oid = parse_object_id(qpid)
+        if not oid:
+            return jsonify({"error": "Question paper not found."}), 404
+        res = qpaper_col.delete_one({"_id": oid, "user_id": g.user["_id"]})
+        if res.deleted_count == 0:
+            return jsonify({"error": "Question paper not found."}), 404
+        return jsonify({"ok": True})
+
+    @bp.post("/api/studio/qpaper/export")
+    @require_auth
+    def export_qpaper():
+        data = request.get_json(silent=True) or {}
+        fmt = (data.get("format") or "pdf").strip().lower()
+        mode = (data.get("mode") or "paper").strip().lower()  # paper | key | both
+        subject = (data.get("subject") or "Examination Paper").strip()
+        duration = (data.get("duration") or "3 Hours").strip()
+        total_marks = int(data.get("total_marks") or 50)
+        difficulty = (data.get("difficulty") or "Medium").strip()
+        pset = data.get("set") or {}
+        set_name = str(pset.get("set_name") or "Set A")
+        instructions = str(pset.get("instructions") or "Answer all questions clearly.")
+        sections = pset.get("sections") or []
+
+        parts = [
+            f"<p><b>Set:</b> {html_lib.escape(set_name)} &nbsp;|&nbsp; <b>Duration:</b> {html_lib.escape(duration)} &nbsp;|&nbsp; <b>Max Marks:</b> {total_marks} &nbsp;|&nbsp; <b>Difficulty:</b> {html_lib.escape(difficulty)}</p>",
+            f"<p><i>General Instructions: {html_lib.escape(instructions)}</i></p><hr/>",
+        ]
+        if mode in ("paper", "both"):
+            qnum = 1
+            for sec in sections:
+                parts.append(f"<h2>{html_lib.escape(str(sec.get('title') or 'Section'))}</h2>")
+                sec_inst = str(sec.get("section_instruction") or "").strip()
+                if sec_inst:
+                    parts.append(f"<p><i>{html_lib.escape(sec_inst)}</i></p>")
+                for q in (sec.get("questions") or []):
+                    qtxt = format_math_in_text(str(q.get("question") or ""))
+                    marks = q.get("marks", 1)
+                    parts.append(f"<p><b>Q{qnum}.</b> {html_lib.escape(qtxt)} <b>[{marks} Marks]</b></p>")
+                    opts = q.get("options") or []
+                    if opts:
+                        parts.append("<ul>" + "".join(f"<li>{html_lib.escape(format_math_in_text(str(o)))}</li>" for o in opts) + "</ul>")
+                    qnum += 1
+        if mode in ("key", "both"):
+            if mode == "both":
+                parts.append('<div class="page-break"></div>')
+            parts.append("<h1>Answer Key &amp; Detailed Solutions</h1>")
+            qnum = 1
+            for sec in sections:
+                for q in (sec.get("questions") or []):
+                    ans = format_math_in_text(str(q.get("answer") or ""))
+                    sol = format_math_in_text(str(q.get("solution") or ""))
+                    parts.append(f"<p><b>Q{qnum} Answer:</b> {html_lib.escape(ans)}</p>")
+                    if sol:
+                        parts.append(f"<p><i>Solution:</i> {html_lib.escape(sol)}</p>")
+                    qnum += 1
+
+        content_html = "\n".join(parts)
+        title = f"{subject} ({set_name})" + (" — Answer Key" if mode == "key" else "")
+        if fmt == "docx":
+            raw = _build_docx_bytes(title=title, content_html=content_html, header_text=f"PANDAOX Exam Paper · {set_name}", footer_text=subject, page_numbers=True)
+            mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        else:
+            fmt = "pdf"
+            raw = _build_pdf_bytes(title=title, content_html=content_html, header_text=f"PANDAOX Exam Paper · {set_name}", footer_text=subject, page_numbers=True)
+            mime = "application/pdf"
+        return send_file(io.BytesIO(raw), mimetype=mime, as_attachment=True, download_name=_safe_filename(title, fmt))
 
     return bp, {
         "ensure_studio_indexes": ensure_studio_indexes,

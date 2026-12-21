@@ -734,6 +734,8 @@
       const q = await api('/api/studio/quotas');
       applyQuotaBadge('pptQuotaBadge', 'pptGenerateBtn', q.ppt, 'PPT');
       applyQuotaBadge('docsQuotaBadge', 'docsGenerateBtn', q.docs, 'Docs');
+      if (q.mindmap) applyQuotaBadge('mmQuotaBadge', 'mmGenerateBtn', q.mindmap, 'MindMap');
+      if (q.qpaper) applyQuotaBadge('qpQuotaBadge', 'qpGenerateBtn', q.qpaper, 'QPaper');
       if (q.career) {
         applyQuotaBadge('careerQuotaBadge', 'cAnalyzeBtn', q.career, 'Career');
         if ($('cAiPlanBtn')) $('cAiPlanBtn').disabled = !q.career.enabled || !q.career.can_use;
@@ -758,7 +760,609 @@
     loadSavedDocs();
   };
 
+  /* =========================================================
+   * MODULE 4: AI MIND MAP & DIAGRAM MAKER (Interactive SVG)
+   * ========================================================= */
+  const MM = {
+    diagram: null,
+    selId: null,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    dragNode: null,
+    panDrag: null,
+  };
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    return el;
+  }
+
+  function renderMindmapCanvas() {
+    const svg = $('mmSvg');
+    if (!svg) return;
+    const d = MM.diagram;
+    const has = !!(d && Array.isArray(d.nodes) && d.nodes.length);
+    ['mmSaveBtn', 'mmExpPngBtn', 'mmExpSvgBtn', 'mmExpPdfBtn'].forEach(id => {
+      if ($(id)) $(id).disabled = !has;
+    });
+    if ($('mmTitleLabel')) $('mmTitleLabel').textContent = has ? `${d.title} (${d.nodes.length} nodes)` : 'Interactive Diagram Canvas';
+    if ($('mmZoomLabel')) $('mmZoomLabel').textContent = `${Math.round(MM.zoom * 100)}%`;
+
+    if (!has) {
+      svg.innerHTML = '<text x="540" y="340" text-anchor="middle" fill="#64748b" font-size="16" font-family="Instrument Sans, sans-serif">Enter a topic or upload study notes on the left to generate an interactive diagram.</text>';
+      return;
+    }
+
+    svg.innerHTML = '';
+    const defs = svgEl('defs');
+    const marker = svgEl('marker', { id: 'mmArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
+    marker.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: '#64748b' }));
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const rootG = svgEl('g', { transform: `translate(${MM.panX}, ${MM.panY}) scale(${MM.zoom})` });
+    const nodeMap = Object.fromEntries(d.nodes.map(n => [n.id, n]));
+
+    // Draw edges first
+    (d.edges || []).forEach(ed => {
+      const a = nodeMap[ed.from];
+      const b = nodeMap[ed.to];
+      if (!a || !b) return;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2 - 18;
+      const path = svgEl('path', {
+        d: `M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`,
+        fill: 'none',
+        stroke: b.color || '#64748b',
+        'stroke-width': 2.2,
+        'stroke-opacity': 0.72,
+        'marker-end': 'url(#mmArrow)',
+      });
+      rootG.appendChild(path);
+      if (ed.label) {
+        const lbl = svgEl('text', {
+          x: (a.x + b.x) / 2,
+          y: (a.y + b.y) / 2 - 12,
+          'text-anchor': 'middle',
+          fill: '#334155',
+          'font-size': 11,
+          'font-family': 'Instrument Sans, sans-serif',
+        });
+        lbl.textContent = ed.label;
+        rootG.appendChild(lbl);
+      }
+    });
+
+    // Draw nodes
+    d.nodes.forEach(n => {
+      const g = svgEl('g', { class: 'mm-node-g' + (MM.selId === n.id ? ' selected' : ''), 'data-nid': n.id });
+      const label = String(n.label || '');
+      const w = Math.max(120, Math.min(240, label.length * 8 + 36));
+      const h = n.level === 0 ? 50 : 42;
+      const fill = n.color || '#4f46e5';
+
+      if (n.shape === 'diamond') {
+        const pts = `${n.x},${n.y - h / 1.3} ${n.x + w / 1.7},${n.y} ${n.x},${n.y + h / 1.3} ${n.x - w / 1.7},${n.y}`;
+        g.appendChild(svgEl('polygon', { points: pts, fill, stroke: '#fff', 'stroke-width': 2 }));
+      } else {
+        const rx = n.shape === 'pill' ? h / 2 : 10;
+        g.appendChild(svgEl('rect', { x: n.x - w / 2, y: n.y - h / 2, width: w, height: h, rx, fill, stroke: '#fff', 'stroke-width': 2 }));
+      }
+
+      const txt = svgEl('text', {
+        x: n.x,
+        y: n.y + 4,
+        'text-anchor': 'middle',
+        fill: '#ffffff',
+        'font-size': n.level === 0 ? 13.5 : 12.5,
+        'font-weight': n.level === 0 ? '700' : '600',
+        'font-family': 'Instrument Sans, sans-serif',
+      });
+      txt.textContent = label.length > 26 ? label.slice(0, 24) + '…' : label;
+      g.appendChild(txt);
+      if (n.details) {
+        const titleEl = svgEl('title');
+        titleEl.textContent = `${label}: ${n.details}`;
+        g.appendChild(titleEl);
+      }
+
+      g.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+        MM.selId = n.id;
+        syncMmNodeEditor();
+        renderMindmapCanvas();
+        const pt = svg.getBoundingClientRect();
+        const scaleX = 1080 / Math.max(1, pt.width);
+        const scaleY = 680 / Math.max(1, pt.height);
+        MM.dragNode = {
+          node: n,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: n.x,
+          origY: n.y,
+          scaleX: scaleX / MM.zoom,
+          scaleY: scaleY / MM.zoom,
+        };
+      });
+
+      rootG.appendChild(g);
+    });
+
+    svg.appendChild(rootG);
+  }
+
+  function syncMmNodeEditor() {
+    const d = MM.diagram;
+    const node = d && (d.nodes || []).find(n => n.id === MM.selId);
+    if (!node) {
+      $('mmNoSelHint').hidden = false;
+      $('mmSelFields').hidden = true;
+      return;
+    }
+    $('mmNoSelHint').hidden = true;
+    $('mmSelFields').hidden = false;
+    $('mmNodeLabel').value = node.label || '';
+    $('mmNodeDetails').value = node.details || '';
+    $('mmNodeColor').value = /^#[0-9a-fA-F]{6}$/.test(node.color || '') ? node.color : '#4f46e5';
+    $('mmNodeShape').value = node.shape || 'rect';
+  }
+
+  function buildCleanSvgString() {
+    const svg = $('mmSvg').cloneNode(true);
+    svg.setAttribute('width', '1080');
+    svg.setAttribute('height', '680');
+    const bg = svgEl('rect', { x: 0, y: 0, width: 1080, height: 680, fill: '#f8fafc' });
+    svg.insertBefore(bg, svg.firstChild);
+    return new XMLSerializer().serializeToString(svg);
+  }
+
+  function svgToPngDataUrl(svgStr) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1620;
+        canvas.height = 1020;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not rasterize diagram.')); };
+      img.src = url;
+    });
+  }
+
+  async function loadSavedMindmaps() {
+    try {
+      const d = await api('/api/studio/mindmap');
+      const list = $('mmSavedList');
+      list.innerHTML = '';
+      if (!(d.diagrams || []).length) {
+        list.innerHTML = '<div class="muted small">No saved diagrams yet.</div>';
+        return;
+      }
+      d.diagrams.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'saved-mini-item';
+        const openBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'link-title', textContent: `${item.title} (${item.diagram_type})` });
+        openBtn.onclick = () => { MM.diagram = item; MM.selId = null; MM.zoom = 1; MM.panX = 0; MM.panY = 0; syncMmNodeEditor(); renderMindmapCanvas(); };
+        const delBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn sm danger-outline', textContent: '✕' });
+        delBtn.onclick = async () => {
+          await api(`/api/studio/mindmap/${item.id}`, 'DELETE');
+          if (MM.diagram && MM.diagram.id === item.id) { MM.diagram = null; renderMindmapCanvas(); }
+          loadSavedMindmaps();
+        };
+        row.append(openBtn, delBtn);
+        list.appendChild(row);
+      });
+    } catch { /* ignore */ }
+  }
+
+  function wireMindmapEvents() {
+    if (!$('mmGenerateBtn')) return;
+    const svg = $('mmSvg');
+    svg.addEventListener('pointerdown', e => {
+      if (!MM.diagram) return;
+      MM.panDrag = { x: e.clientX, y: e.clientY, ox: MM.panX, oy: MM.panY };
+    });
+    window.addEventListener('pointermove', e => {
+      if (MM.dragNode) {
+        const dn = MM.dragNode;
+        dn.node.x = Math.round(dn.origX + (e.clientX - dn.startX) * dn.scaleX);
+        dn.node.y = Math.round(dn.origY + (e.clientY - dn.startY) * dn.scaleY);
+        renderMindmapCanvas();
+      } else if (MM.panDrag) {
+        const pt = svg.getBoundingClientRect();
+        const sx = 1080 / Math.max(1, pt.width);
+        const sy = 680 / Math.max(1, pt.height);
+        MM.panX = MM.panDrag.ox + (e.clientX - MM.panDrag.x) * sx;
+        MM.panY = MM.panDrag.oy + (e.clientY - MM.panDrag.y) * sy;
+        renderMindmapCanvas();
+      }
+    });
+    window.addEventListener('pointerup', () => { MM.dragNode = null; MM.panDrag = null; });
+
+    $('mmZoomInBtn').onclick = () => { MM.zoom = Math.min(2.4, MM.zoom + 0.15); renderMindmapCanvas(); };
+    $('mmZoomOutBtn').onclick = () => { MM.zoom = Math.max(0.45, MM.zoom - 0.15); renderMindmapCanvas(); };
+    $('mmResetViewBtn').onclick = () => { MM.zoom = 1; MM.panX = 0; MM.panY = 0; renderMindmapCanvas(); };
+
+    const updateSelNode = () => {
+      const node = MM.diagram && (MM.diagram.nodes || []).find(n => n.id === MM.selId);
+      if (!node) return;
+      node.label = $('mmNodeLabel').value;
+      node.details = $('mmNodeDetails').value;
+      node.color = $('mmNodeColor').value;
+      node.shape = $('mmNodeShape').value;
+      renderMindmapCanvas();
+    };
+    ['mmNodeLabel', 'mmNodeDetails', 'mmNodeColor', 'mmNodeShape'].forEach(id => {
+      $(id).addEventListener('input', updateSelNode);
+      $(id).addEventListener('change', updateSelNode);
+    });
+
+    $('mmAddBranchBtn').onclick = () => {
+      const parent = MM.diagram && (MM.diagram.nodes || []).find(n => n.id === MM.selId);
+      if (!parent) return;
+      const nid = 'n' + Date.now();
+      const child = {
+        id: nid,
+        label: 'New Branch',
+        level: (parent.level || 0) + 1,
+        color: parent.color || '#0891b2',
+        shape: 'rect',
+        details: '',
+        x: parent.x + 150,
+        y: parent.y + 80,
+      };
+      MM.diagram.nodes.push(child);
+      MM.diagram.edges.push({ id: 'e' + Date.now(), from: parent.id, to: nid, label: '' });
+      MM.selId = nid;
+      syncMmNodeEditor();
+      renderMindmapCanvas();
+    };
+
+    $('mmDelNodeBtn').onclick = () => {
+      if (!MM.diagram || !MM.selId) return;
+      if (MM.diagram.nodes.length <= 1) return toast('Keep at least 1 node.', 'info');
+      MM.diagram.nodes = MM.diagram.nodes.filter(n => n.id !== MM.selId);
+      MM.diagram.edges = MM.diagram.edges.filter(e => e.from !== MM.selId && e.to !== MM.selId);
+      MM.selId = null;
+      syncMmNodeEditor();
+      renderMindmapCanvas();
+    };
+
+    $('mmGenerateBtn').onclick = async () => {
+      const btn = $('mmGenerateBtn');
+      const prompt = $('mmPrompt').value.trim();
+      const file = $('mmFileInput').files[0];
+      if (!prompt && !file) return toast('Enter a topic, notes, or upload study material.', 'error');
+      btn.disabled = true;
+      btn.textContent = 'Generating diagram…';
+      try {
+        const payload = { prompt, diagram_type: $('mmType').value };
+        if (file) {
+          payload.file_name = file.name;
+          payload.file_data = await readFileAsBase64(file);
+        }
+        const d = await api('/api/studio/mindmap/generate', 'POST', payload);
+        MM.diagram = d.diagram;
+        MM.selId = null;
+        MM.zoom = 1; MM.panX = 0; MM.panY = 0;
+        syncMmNodeEditor();
+        renderMindmapCanvas();
+        loadSavedMindmaps();
+        refreshStudioQuotas();
+        toast(`Generated ${d.diagram.nodes.length}-node diagram!`, 'success');
+      } catch (err) { toast(err.message, 'error'); refreshStudioQuotas(); }
+      finally { btn.disabled = false; btn.textContent = 'Generate Diagram'; refreshStudioQuotas(); }
+    };
+
+    $('mmSaveBtn').onclick = async () => {
+      if (!MM.diagram) return;
+      try {
+        const d = await api(`/api/studio/mindmap/${MM.diagram.id}`, 'PUT', {
+          title: MM.diagram.title,
+          diagram_type: MM.diagram.diagram_type,
+          nodes: MM.diagram.nodes,
+          edges: MM.diagram.edges,
+        });
+        MM.diagram = d.diagram;
+        loadSavedMindmaps();
+        toast('Diagram saved!', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+
+    $('mmExpSvgBtn').onclick = () => {
+      if (!MM.diagram) return;
+      const svgStr = buildCleanSvgString();
+      downloadBlob(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }), `${(MM.diagram.title || 'Diagram').replace(/\s+/g, '_')}.svg`);
+    };
+    $('mmExpPngBtn').onclick = async () => {
+      if (!MM.diagram) return;
+      try {
+        const pngUrl = await svgToPngDataUrl(buildCleanSvgString());
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = `${(MM.diagram.title || 'Diagram').replace(/\s+/g, '_')}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    $('mmExpPdfBtn').onclick = async () => {
+      if (!MM.diagram) return;
+      try {
+        const pngUrl = await svgToPngDataUrl(buildCleanSvgString());
+        const res = await fetch(API_BASE + '/api/studio/mindmap/export-pdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
+          body: JSON.stringify({ title: MM.diagram.title, png_data: pngUrl, nodes: MM.diagram.nodes }),
+        });
+        if (!res.ok) throw new Error('PDF export failed.');
+        downloadBlob(await res.blob(), `${(MM.diagram.title || 'Diagram').replace(/\s+/g, '_')}.pdf`);
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  }
+
+  /* =========================================================
+   * MODULE 5: AI QUESTION PAPER GENERATOR
+   * ========================================================= */
+  const QP = { paper: null, setIdx: 0, showAns: false };
+
+  function renderQpaperBody() {
+    const p = QP.paper;
+    const has = !!(p && Array.isArray(p.sets) && p.sets.length);
+    ['qpSaveBtn', 'qpExpPdfBtn', 'qpExpDocxBtn'].forEach(id => { if ($(id)) $(id).disabled = !has; });
+    if ($('qpToggleAnswersBtn')) $('qpToggleAnswersBtn').hidden = !has;
+    if (!has) return;
+
+    if (QP.setIdx >= p.sets.length) QP.setIdx = 0;
+    const tabs = $('qpSetTabs');
+    tabs.innerHTML = '';
+    p.sets.forEach((st, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm ' + (idx === QP.setIdx ? 'primary' : '');
+      b.textContent = st.set_name || `Set ${String.fromCharCode(65 + idx)}`;
+      b.onclick = () => { QP.setIdx = idx; renderQpaperBody(); };
+      tabs.appendChild(b);
+    });
+
+    const curSet = p.sets[QP.setIdx];
+    const body = $('qpPaperBody');
+    body.innerHTML = '';
+    const hdr = document.createElement('div');
+    hdr.className = 'quota-banner ok';
+    hdr.textContent = `${p.subject} · ${curSet.set_name || 'Set A'} · ${p.total_marks} Marks · ${p.duration} · ${p.difficulty}`;
+    body.appendChild(hdr);
+
+    let qNum = 1;
+    (curSet.sections || []).forEach((sec, sIdx) => {
+      const secEl = document.createElement('div');
+      secEl.className = 'qp-section';
+      secEl.innerHTML = `<h4>${esc(sec.title || `Section ${sIdx + 1}`)}</h4>${sec.section_instruction ? `<div class="muted small" style="margin-top:-.35rem">${esc(sec.section_instruction)}</div>` : ''}`;
+
+      (sec.questions || []).forEach((q, qIdx) => {
+        const myNum = qNum++;
+        const card = document.createElement('div');
+        card.className = 'qp-q-card';
+        card.innerHTML = `
+          <div class="qp-q-head">
+            <span class="pill">Q${myNum} · ${esc(String(q.type || 'short').toUpperCase())}</span>
+            <div class="btn-row">
+              <span class="pill accent">${q.marks || 1} Marks</span>
+              <button type="button" class="btn sm qp-regen-btn">Regenerate</button>
+            </div>
+          </div>
+          <div class="qp-q-text" contenteditable="true">${esc(q.question || '')}</div>
+          ${(q.options || []).length ? `<ul class="qp-opts">${q.options.map(o => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
+          <div class="qp-ans-box" ${QP.showAns ? '' : 'hidden'}>
+            <div><strong>Answer:</strong> ${esc(q.answer || '')}</div>
+            ${q.solution ? `<div style="margin-top:.25rem"><strong>Solution:</strong> ${esc(q.solution)}</div>` : ''}
+          </div>
+        `;
+        card.querySelector('.qp-q-text').addEventListener('input', e => {
+          q.question = e.target.innerText;
+        });
+        card.querySelector('.qp-regen-btn').onclick = async btnEv => {
+          const rb = btnEv.target;
+          rb.disabled = true;
+          rb.textContent = '…';
+          try {
+            const d = await api('/api/studio/qpaper/regenerate-question', 'POST', {
+              subject: p.subject,
+              topics: p.topics,
+              type: q.type || 'short',
+              marks: q.marks || 2,
+              difficulty: p.difficulty,
+              old_question: q.question,
+            });
+            Object.assign(q, d.question);
+            renderQpaperBody();
+            toast(`Q${myNum} regenerated!`, 'success');
+          } catch (err) { toast(err.message, 'error'); }
+          finally { rb.disabled = false; rb.textContent = 'Regenerate'; }
+        };
+        secEl.appendChild(card);
+      });
+      body.appendChild(secEl);
+    });
+  }
+
+  async function loadSavedQpapers() {
+    try {
+      const d = await api('/api/studio/qpaper');
+      const list = $('qpSavedList');
+      list.innerHTML = '';
+      if (!(d.papers || []).length) {
+        list.innerHTML = '<div class="muted small">No saved papers yet.</div>';
+        return;
+      }
+      d.papers.forEach(p => {
+        const row = document.createElement('div');
+        row.className = 'saved-mini-item';
+        const openBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'link-title', textContent: `${p.subject} (${p.total_marks}M)` });
+        openBtn.onclick = () => { QP.paper = p; QP.setIdx = 0; renderQpaperBody(); };
+        const delBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn sm danger-outline', textContent: '✕' });
+        delBtn.onclick = async () => {
+          await api(`/api/studio/qpaper/${p.id}`, 'DELETE');
+          if (QP.paper && QP.paper.id === p.id) QP.paper = null;
+          loadSavedQpapers();
+        };
+        row.append(openBtn, delBtn);
+        list.appendChild(row);
+      });
+    } catch { /* ignore */ }
+  }
+
+  async function exportQpaperFile(fmt) {
+    if (!QP.paper) return;
+    const p = QP.paper;
+    const curSet = p.sets[QP.setIdx];
+    const mode = $('qpExportMode').value;
+    const res = await fetch(API_BASE + '/api/studio/qpaper/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
+      body: JSON.stringify({
+        format: fmt,
+        mode,
+        subject: p.subject,
+        duration: p.duration,
+        total_marks: p.total_marks,
+        difficulty: p.difficulty,
+        set: curSet,
+      }),
+    });
+    if (!res.ok) throw new Error('Export failed.');
+    downloadBlob(await res.blob(), `${(p.subject || 'Exam_Paper').replace(/\s+/g, '_')}_${(curSet.set_name || 'SetA').replace(/\s+/g, '')}.${fmt}`);
+    toast(`Exported .${fmt.toUpperCase()}!`, 'success');
+  }
+
+  function syncQpaperPatternTotals() {
+    let grand = 0;
+    document.querySelectorAll('#qpPatternList .qp-pat-row').forEach(row => {
+      const chk = row.querySelector('.qp-type');
+      const cntEl = row.querySelector('.qp-cnt');
+      const attEl = row.querySelector('.qp-att');
+      const mkEl = row.querySelector('.qp-mk');
+      const totEl = row.querySelector('.qp-row-tot');
+      let cnt = Math.max(1, parseInt(cntEl.value || '1', 10));
+      let att = Math.max(1, parseInt(attEl.value || '1', 10));
+      if (att > cnt) { att = cnt; attEl.value = String(cnt); }
+      const mk = Math.max(1, parseInt(mkEl.value || '1', 10));
+      const rowTot = att * mk;
+      totEl.textContent = `${rowTot}M`;
+      row.style.opacity = chk.checked ? '1' : '0.5';
+      if (chk.checked) grand += rowTot;
+    });
+    if ($('qpMarks') && grand > 0) $('qpMarks').value = String(grand);
+  }
+
+  function wireQpaperEvents() {
+    if (!$('qpGenerateBtn')) return;
+    document.querySelectorAll('#qpPatternList input').forEach(el => {
+      el.addEventListener('input', syncQpaperPatternTotals);
+      el.addEventListener('change', syncQpaperPatternTotals);
+    });
+    syncQpaperPatternTotals();
+
+    $('qpToggleAnswersBtn').onclick = () => {
+      QP.showAns = !QP.showAns;
+      $('qpToggleAnswersBtn').textContent = QP.showAns ? 'Hide Answers' : 'Show Answers';
+      renderQpaperBody();
+    };
+
+    $('qpGenerateBtn').onclick = async () => {
+      const btn = $('qpGenerateBtn');
+      const subject = $('qpSubject').value.trim();
+      const topics = $('qpTopics').value.trim();
+      const file = $('qpFileInput').files[0];
+      if (!subject && !topics && !file) return toast('Enter a subject, topics, or upload a syllabus (DOCX, PDF, TXT, Image).', 'error');
+
+      const pattern = [];
+      const qtypes = [];
+      document.querySelectorAll('#qpPatternList .qp-pat-row').forEach(row => {
+        const chk = row.querySelector('.qp-type');
+        if (!chk.checked) return;
+        const tkey = row.dataset.qtype;
+        const count = Math.max(1, parseInt(row.querySelector('.qp-cnt').value || '5', 10));
+        const attempt = Math.max(1, Math.min(count, parseInt(row.querySelector('.qp-att').value || String(count), 10)));
+        const marks_each = Math.max(1, parseInt(row.querySelector('.qp-mk').value || '2', 10));
+        qtypes.push(tkey);
+        pattern.push({ type: tkey, count, attempt, marks_each });
+      });
+      if (!pattern.length) return toast('Select at least one question type.', 'error');
+
+      btn.disabled = true;
+      btn.textContent = 'Generating paper…';
+      try {
+        const payload = {
+          subject,
+          topics,
+          total_marks: Number($('qpMarks').value || 50),
+          duration: $('qpDuration').value.trim() || '2 Hours',
+          difficulty: $('qpDifficulty').value,
+          sets_count: Number($('qpSetsCount').value || 1),
+          question_types: qtypes,
+          pattern,
+          include_solutions: $('qpIncludeSol').checked,
+        };
+        if (file) {
+          payload.file_name = file.name;
+          payload.file_data = await readFileAsBase64(file);
+        }
+        const d = await api('/api/studio/qpaper/generate', 'POST', payload);
+        QP.paper = d.paper;
+        QP.setIdx = 0;
+        renderQpaperBody();
+        loadSavedQpapers();
+        refreshStudioQuotas();
+        toast('Question paper generated!', 'success');
+      } catch (err) { toast(err.message, 'error'); refreshStudioQuotas(); }
+      finally { btn.disabled = false; btn.textContent = 'Generate Question Paper'; refreshStudioQuotas(); }
+    };
+
+    $('qpSaveBtn').onclick = async () => {
+      if (!QP.paper) return;
+      try {
+        const d = await api(`/api/studio/qpaper/${QP.paper.id}`, 'PUT', {
+          subject: QP.paper.subject,
+          total_marks: QP.paper.total_marks,
+          duration: QP.paper.duration,
+          difficulty: QP.paper.difficulty,
+          sets: QP.paper.sets,
+        });
+        QP.paper = d.paper;
+        loadSavedQpapers();
+        toast('Question paper saved!', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    $('qpExpPdfBtn').onclick = () => exportQpaperFile('pdf').catch(e => toast(e.message, 'error'));
+    $('qpExpDocxBtn').onclick = () => exportQpaperFile('docx').catch(e => toast(e.message, 'error'));
+  }
+
+  window.initMindmapView = async () => {
+    await ensureStudioStatus();
+    refreshStudioQuotas();
+    loadSavedMindmaps();
+  };
+
+  window.initQpaperView = async () => {
+    await ensureStudioStatus();
+    refreshStudioQuotas();
+    loadSavedQpapers();
+  };
+
   wirePptEvents();
   wireDocsEvents();
   wireQaConvertEvents();
+  wireMindmapEvents();
+  wireQpaperEvents();
 })();

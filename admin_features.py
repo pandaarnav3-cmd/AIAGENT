@@ -23,10 +23,14 @@ DEFAULT_SETTINGS = {
     "study_planner_enabled": True,
     "ppt_maker_enabled": True,
     "docs_maker_enabled": True,
+    "mindmap_enabled": True,
+    "qpaper_enabled": True,
     "qa_convert_enabled": True,
     "ppt_default_limit": 5,
     "docs_default_limit": 10,
     "career_default_limit": 10,
+    "mindmap_default_limit": 10,
+    "qpaper_default_limit": 10,
     "maintenance_mode": False,
     "maintenance_message": "We are currently performing scheduled maintenance and repairs. Please check back shortly.",
     "require_policy_acceptance": True,
@@ -509,8 +513,12 @@ def create_feature_blueprint(
         ppt_ov = user.get("ppt_limit_override")
         docs_ov = user.get("docs_limit_override")
         cr_ov = user.get("career_limit_override")
+        mm_ov = user.get("mindmap_limit_override")
+        qp_ov = user.get("qpaper_limit_override")
         ppt_lim = int(ppt_ov) if isinstance(ppt_ov, (int, float)) else int(s_eff.get("ppt_default_limit", 5))
         docs_lim = int(docs_ov) if isinstance(docs_ov, (int, float)) else int(s_eff.get("docs_default_limit", 10))
+        mm_lim = int(mm_ov) if isinstance(mm_ov, (int, float)) else int(s_eff.get("mindmap_default_limit", 10))
+        qp_lim = int(qp_ov) if isinstance(qp_ov, (int, float)) else int(s_eff.get("qpaper_default_limit", 10))
         raw_plan_cr = pdoc.get("career_limit")
         plan_cr_lim = int(raw_plan_cr) if isinstance(raw_plan_cr, (int, float)) else (50 if pslug == "enterprise" else (20 if pslug == "pro" else 5))
         cr_lim = int(cr_ov) if isinstance(cr_ov, (int, float)) else plan_cr_lim
@@ -538,6 +546,12 @@ def create_feature_blueprint(
             "career_limit_override": cr_ov,
             "career_limit": cr_lim,
             "career_used": int(su_doc.get("career_used", 0)),
+            "mindmap_limit_override": mm_ov,
+            "mindmap_limit": mm_lim,
+            "mindmap_used": int(su_doc.get("mindmap_used", 0)),
+            "qpaper_limit_override": qp_ov,
+            "qpaper_limit": qp_lim,
+            "qpaper_used": int(su_doc.get("qpaper_used", 0)),
             "plan_slug": pslug,
             "payment_status": user.get("payment_status", "free"),
             "daily_limit_override": user.get("daily_limit_override"),
@@ -567,6 +581,8 @@ def create_feature_blueprint(
             "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
             "ppt_maker_enabled": bool(s.get("ppt_maker_enabled", True)),
             "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
+            "mindmap_enabled": bool(s.get("mindmap_enabled", True)),
+            "qpaper_enabled": bool(s.get("qpaper_enabled", True)),
             "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
             "maintenance_mode": bool(s.get("maintenance_mode", False)),
             "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
@@ -1050,10 +1066,14 @@ def create_feature_blueprint(
                     "study_planner_enabled": bool(settings.get("study_planner_enabled", True)),
                     "ppt_maker_enabled": bool(settings.get("ppt_maker_enabled", True)),
                     "docs_maker_enabled": bool(settings.get("docs_maker_enabled", True)),
+                    "mindmap_enabled": bool(settings.get("mindmap_enabled", True)),
+                    "qpaper_enabled": bool(settings.get("qpaper_enabled", True)),
                     "qa_convert_enabled": bool(settings.get("qa_convert_enabled", True)),
                     "ppt_default_limit": int(settings.get("ppt_default_limit", 5)),
                     "docs_default_limit": int(settings.get("docs_default_limit", 10)),
                     "career_default_limit": int(settings.get("career_default_limit", 10)),
+                    "mindmap_default_limit": int(settings.get("mindmap_default_limit", 10)),
+                    "qpaper_default_limit": int(settings.get("qpaper_default_limit", 10)),
                     "maintenance_mode": bool(settings.get("maintenance_mode", False)),
                     "maintenance_message": str(settings.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
                     "require_policy_acceptance": bool(settings.get("require_policy_acceptance", True)),
@@ -1144,7 +1164,7 @@ def create_feature_blueprint(
                     return jsonify({"error": "Document conversion override must be -1 (Unlimited), 0 (Disabled), or a positive integer."}), 400
                 updates["doc_convert_override"] = dc_val
 
-        for ov_key in ("ppt_limit_override", "docs_limit_override", "career_limit_override"):
+        for ov_key in ("ppt_limit_override", "docs_limit_override", "career_limit_override", "mindmap_limit_override", "qpaper_limit_override"):
             if ov_key in data:
                 raw_ov = data.get(ov_key)
                 if raw_ov is None or raw_ov == "":
@@ -1231,6 +1251,8 @@ def create_feature_blueprint(
         db["pilot_translations"].delete_many({"user_id": oid})
         db["pilot_doc_conversions"].delete_many({"user_id": oid})
         db["pilot_studio_usage"].delete_many({"user_id": oid})
+        db["pilot_mindmaps"].delete_many({"user_id": oid})
+        db["pilot_question_papers"].delete_many({"user_id": oid})
         return jsonify({"ok": True, "message": "User and all associated data were deleted."})
 
     # ---------- Admin Feature Settings ----------
@@ -1247,10 +1269,14 @@ def create_feature_blueprint(
                     "study_planner_enabled": bool(s.get("study_planner_enabled", True)),
                     "ppt_maker_enabled": bool(s.get("ppt_maker_enabled", True)),
                     "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
+                    "mindmap_enabled": bool(s.get("mindmap_enabled", True)),
+                    "qpaper_enabled": bool(s.get("qpaper_enabled", True)),
                     "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
                     "ppt_default_limit": int(s.get("ppt_default_limit", 5)),
                     "docs_default_limit": int(s.get("docs_default_limit", 10)),
                     "career_default_limit": int(s.get("career_default_limit", 10)),
+                    "mindmap_default_limit": int(s.get("mindmap_default_limit", 10)),
+                    "qpaper_default_limit": int(s.get("qpaper_default_limit", 10)),
                     "maintenance_mode": bool(s.get("maintenance_mode", False)),
                     "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
                     "require_policy_acceptance": bool(s.get("require_policy_acceptance", True)),
@@ -1277,6 +1303,8 @@ def create_feature_blueprint(
             "study_planner_enabled",
             "ppt_maker_enabled",
             "docs_maker_enabled",
+            "mindmap_enabled",
+            "qpaper_enabled",
             "qa_convert_enabled",
             "maintenance_mode",
             "require_policy_acceptance",
@@ -1289,7 +1317,7 @@ def create_feature_blueprint(
         if "terms_policy" in data:
             tp = str(data["terms_policy"] or "").strip()
             updates["terms_policy"] = tp[:12000] if tp else DEFAULT_SETTINGS["terms_policy"]
-        for lim_key in ("ppt_default_limit", "docs_default_limit", "career_default_limit"):
+        for lim_key in ("ppt_default_limit", "docs_default_limit", "career_default_limit", "mindmap_default_limit", "qpaper_default_limit"):
             if lim_key in data:
                 try:
                     lval = int(data[lim_key])
