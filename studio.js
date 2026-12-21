@@ -705,25 +705,37 @@
   /* =========================================================
    * STUDIO QUOTAS & VIEW INITIALIZERS
    * ========================================================= */
-  function applyQuotaBadge(badgeId, btnId, q, label) {
+  function applyQuotaBadge(badgeId, btnId, q, label, lockIds = {}) {
     const badge = $(badgeId);
     const btn = $(btnId);
-    if (!badge || !q) return;
-    if (!q.enabled) {
+    const navLock = lockIds.nav ? $(lockIds.nav) : null;
+    const banner = lockIds.banner ? $(lockIds.banner) : null;
+    const lockMsg = lockIds.msg ? $(lockIds.msg) : null;
+    if (!q) return;
+    const isLocked = !q.enabled || !q.can_use;
+    if (navLock) navLock.hidden = !isLocked;
+    if (banner) {
+      banner.hidden = !isLocked;
+      if (isLocked && lockMsg) {
+        lockMsg.textContent = q.reason || `${label} is locked on your current plan. Upgrade to a paid plan or contact admin to unlock it.`;
+      }
+    }
+    if (!badge) return;
+    if (!q.enabled || q.limit === 0) {
       badge.className = 'pill bad';
-      badge.textContent = `${label}: Off`;
+      badge.textContent = q.requires_plan ? `🔒 Locked (Paid Plan)` : `${label}: Off`;
       if (btn) btn.disabled = true;
     } else if (q.is_unlimited) {
       badge.className = 'pill good';
-      badge.textContent = `∞ Unlimited (${q.used} used)`;
+      badge.textContent = `∞ Unlimited (${q.used} used${q.daily ? ' today' : ''})`;
       if (btn) btn.disabled = false;
     } else if (q.can_use) {
       badge.className = 'pill good';
-      badge.textContent = `${q.remaining} / ${q.limit} left`;
+      badge.textContent = `${q.remaining} / ${q.limit} left${q.daily ? ' today' : ''}`;
       if (btn) btn.disabled = false;
     } else {
       badge.className = 'pill bad';
-      badge.textContent = `Limit reached (${q.used}/${q.limit})`;
+      badge.textContent = `🔒 ${q.daily ? 'Daily ' : ''}Limit reached (${q.used}/${q.limit})`;
       if (btn) btn.disabled = true;
     }
   }
@@ -734,8 +746,8 @@
       const q = await api('/api/studio/quotas');
       applyQuotaBadge('pptQuotaBadge', 'pptGenerateBtn', q.ppt, 'PPT');
       applyQuotaBadge('docsQuotaBadge', 'docsGenerateBtn', q.docs, 'Docs');
-      if (q.mindmap) applyQuotaBadge('mmQuotaBadge', 'mmGenerateBtn', q.mindmap, 'MindMap');
-      if (q.qpaper) applyQuotaBadge('qpQuotaBadge', 'qpGenerateBtn', q.qpaper, 'QPaper');
+      if (q.mindmap) applyQuotaBadge('mmQuotaBadge', 'mmGenerateBtn', q.mindmap, 'MindMap', { nav: 'navMindmapLock', banner: 'mmLockBanner', msg: 'mmLockMsg' });
+      if (q.qpaper) applyQuotaBadge('qpQuotaBadge', 'qpGenerateBtn', q.qpaper, 'QPaper', { nav: 'navQpaperLock', banner: 'qpLockBanner', msg: 'qpLockMsg' });
       if (q.career) {
         applyQuotaBadge('careerQuotaBadge', 'cAnalyzeBtn', q.career, 'Career');
         if ($('cAiPlanBtn')) $('cAiPlanBtn').disabled = !q.career.enabled || !q.career.can_use;
@@ -1360,9 +1372,17 @@
     loadSavedQpapers();
   };
 
+  document.querySelectorAll('[data-go-billing]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (typeof window.switchView === 'function') window.switchView('billing');
+      else if ($('navBilling')) $('navBilling').click();
+    });
+  });
+
   wirePptEvents();
   wireDocsEvents();
   wireQaConvertEvents();
   wireMindmapEvents();
   wireQpaperEvents();
+  if (S.token) setTimeout(() => refreshStudioQuotas(), 400);
 })();

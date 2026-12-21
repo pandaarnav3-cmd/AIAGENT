@@ -67,6 +67,8 @@ DEFAULT_PLANS = [
         "doc_convert_enabled": False,
         "doc_convert_limit": 0,
         "career_limit": 5,
+        "mindmap_limit": 0,
+        "qpaper_limit": 0,
         "description": "Great for exploring PANDAOX, study help, and basic career discovery.",
         "features": ["20 AI conversations / day", "Gemini + Groq fallback", "Chat history saved", "Career Skill Advisor"],
         "active": True,
@@ -82,6 +84,8 @@ DEFAULT_PLANS = [
         "doc_convert_enabled": True,
         "doc_convert_limit": 10,
         "career_limit": 20,
+        "mindmap_limit": 15,
+        "qpaper_limit": 15,
         "description": "For active students and developers who build daily.",
         "features": ["100 AI conversations / day", "AI Resume Builder", "10 Q&A → DOCX/PDF conversions", "Full Career Roadmap Advisor", "Priority support"],
         "active": True,
@@ -97,6 +101,8 @@ DEFAULT_PLANS = [
         "doc_convert_enabled": True,
         "doc_convert_limit": 20,
         "career_limit": 50,
+        "mindmap_limit": -1,
+        "qpaper_limit": -1,
         "description": "High-capacity daily limit for teams, placements, and heavy research.",
         "features": ["500 AI conversations / day", "20 Q&A → DOCX/PDF conversions", "All Pro features", "Custom daily limit support", "Dedicated admin management"],
         "active": True,
@@ -431,6 +437,12 @@ def create_feature_blueprint(
         raw_career_lim = doc.get("career_limit")
         if raw_career_lim is None:
             raw_career_lim = 50 if slug == "enterprise" else (20 if slug == "pro" else 5)
+        raw_mm_lim = doc.get("mindmap_limit")
+        if raw_mm_lim is None:
+            raw_mm_lim = -1 if slug == "enterprise" else (15 if slug == "pro" else 0)
+        raw_qp_lim = doc.get("qpaper_limit")
+        if raw_qp_lim is None:
+            raw_qp_lim = -1 if slug == "enterprise" else (15 if slug == "pro" else 0)
         return {
             "slug": slug,
             "name": doc.get("name", ""),
@@ -441,6 +453,8 @@ def create_feature_blueprint(
             "doc_convert_enabled": bool(raw_enabled),
             "doc_convert_limit": int(raw_limit),
             "career_limit": int(raw_career_lim),
+            "mindmap_limit": int(raw_mm_lim),
+            "qpaper_limit": int(raw_qp_lim),
             "description": doc.get("description", ""),
             "features": doc.get("features", []),
             "active": bool(doc.get("active", True)),
@@ -510,6 +524,7 @@ def create_feature_blueprint(
 
         s_eff = settings if settings is not None else get_settings()
         su_doc = db["pilot_studio_usage"].find_one({"user_id": uid}) or {}
+        su_daily = (su_doc.get("daily") or {}).get(_today_key()) or {}
         ppt_ov = user.get("ppt_limit_override")
         docs_ov = user.get("docs_limit_override")
         cr_ov = user.get("career_limit_override")
@@ -517,8 +532,12 @@ def create_feature_blueprint(
         qp_ov = user.get("qpaper_limit_override")
         ppt_lim = int(ppt_ov) if isinstance(ppt_ov, (int, float)) else int(s_eff.get("ppt_default_limit", 5))
         docs_lim = int(docs_ov) if isinstance(docs_ov, (int, float)) else int(s_eff.get("docs_default_limit", 10))
-        mm_lim = int(mm_ov) if isinstance(mm_ov, (int, float)) else int(s_eff.get("mindmap_default_limit", 10))
-        qp_lim = int(qp_ov) if isinstance(qp_ov, (int, float)) else int(s_eff.get("qpaper_default_limit", 10))
+        raw_plan_mm = pdoc.get("mindmap_limit")
+        plan_mm_lim = int(raw_plan_mm) if isinstance(raw_plan_mm, (int, float)) else (-1 if pslug == "enterprise" else (15 if pslug == "pro" else 0))
+        mm_lim = int(mm_ov) if isinstance(mm_ov, (int, float)) else (-1 if unlimited else plan_mm_lim)
+        raw_plan_qp = pdoc.get("qpaper_limit")
+        plan_qp_lim = int(raw_plan_qp) if isinstance(raw_plan_qp, (int, float)) else (-1 if pslug == "enterprise" else (15 if pslug == "pro" else 0))
+        qp_lim = int(qp_ov) if isinstance(qp_ov, (int, float)) else (-1 if unlimited else plan_qp_lim)
         raw_plan_cr = pdoc.get("career_limit")
         plan_cr_lim = int(raw_plan_cr) if isinstance(raw_plan_cr, (int, float)) else (50 if pslug == "enterprise" else (20 if pslug == "pro" else 5))
         cr_lim = int(cr_ov) if isinstance(cr_ov, (int, float)) else plan_cr_lim
@@ -548,10 +567,12 @@ def create_feature_blueprint(
             "career_used": int(su_doc.get("career_used", 0)),
             "mindmap_limit_override": mm_ov,
             "mindmap_limit": mm_lim,
-            "mindmap_used": int(su_doc.get("mindmap_used", 0)),
+            "mindmap_used": int(su_daily.get("mindmap_used", 0)),
+            "mindmap_used_total": int(su_doc.get("mindmap_used", 0)),
             "qpaper_limit_override": qp_ov,
             "qpaper_limit": qp_lim,
-            "qpaper_used": int(su_doc.get("qpaper_used", 0)),
+            "qpaper_used": int(su_daily.get("qpaper_used", 0)),
+            "qpaper_used_total": int(su_doc.get("qpaper_used", 0)),
             "plan_slug": pslug,
             "payment_status": user.get("payment_status", "free"),
             "daily_limit_override": user.get("daily_limit_override"),
@@ -1380,6 +1401,8 @@ def create_feature_blueprint(
             "doc_convert_enabled": bool(data.get("doc_convert_enabled", False)),
             "doc_convert_limit": max(-1, int(data.get("doc_convert_limit", 0) or 0)),
             "career_limit": max(-1, int(data.get("career_limit", 10) if data.get("career_limit") is not None else 10)),
+            "mindmap_limit": max(-1, int(data.get("mindmap_limit", 0) if data.get("mindmap_limit") is not None else 0)),
+            "qpaper_limit": max(-1, int(data.get("qpaper_limit", 0) if data.get("qpaper_limit") is not None else 0)),
             "description": (data.get("description") or "").strip(),
             "features": _parse_list_field(data.get("features", [])),
             "active": bool(data.get("active", True)),
@@ -1424,6 +1447,12 @@ def create_feature_blueprint(
                 updates["career_limit"] = max(-1, int(data.get("career_limit", 10)))
             except (TypeError, ValueError):
                 return jsonify({"error": "Career Advisor limit must be -1 (Unlimited), 0, or a positive integer."}), 400
+        for pfield, plabel in (("mindmap_limit", "Mind Map"), ("qpaper_limit", "Question Paper")):
+            if pfield in data:
+                try:
+                    updates[pfield] = max(-1, int(data.get(pfield, 0)))
+                except (TypeError, ValueError):
+                    return jsonify({"error": f"{plabel} limit must be -1 (Unlimited), 0, or a positive integer."}), 400
         if "description" in data:
             updates["description"] = (data.get("description") or "").strip()
         if "features" in data:

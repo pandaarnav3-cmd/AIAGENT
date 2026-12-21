@@ -17,6 +17,7 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Inches, Pt, RGBColor
 from flask import Blueprint, Response, g, jsonify, request, send_file
+from admin_features import _today_key
 from math_fmt import (
     format_math_in_text,
     latex_to_unicode,
@@ -1495,11 +1496,31 @@ def create_ai_studio_blueprint(
                 "reason": f"{label} is currently disabled by the administrator.",
             }
         u_doc = studio_usage_col.find_one({"user_id": user["_id"]}) or {}
-        used = int(u_doc.get(used_key, 0))
+        is_daily_tool = tool in ("mindmap", "qpaper")
+        if is_daily_tool:
+            today_str = _today_key()
+            used = int(((u_doc.get("daily") or {}).get(today_str) or {}).get(used_key, 0))
+        else:
+            used = int(u_doc.get(used_key, 0))
+
         override = user.get(ov_key)
         if isinstance(override, (int, float)):
             limit = int(override)
             source = "custom"
+        elif is_daily_tool:
+            pslug = user.get("plan_slug") or "free"
+            pdoc = get_plan_map().get(pslug) or {}
+            if bool(user.get("is_unlimited")) or int(pdoc.get("daily_limit", 0) or 0) < 0:
+                limit = -1
+                source = "unlimited"
+            else:
+                plan_field = "mindmap_limit" if tool == "mindmap" else "qpaper_limit"
+                raw_plan_lim = pdoc.get(plan_field)
+                if isinstance(raw_plan_lim, (int, float)):
+                    limit = int(raw_plan_lim)
+                else:
+                    limit = -1 if pslug == "enterprise" else (15 if pslug == "pro" else 0)
+                source = "plan"
         elif tool == "career":
             pslug = user.get("plan_slug") or "free"
             pdoc = get_plan_map().get(pslug) or {}
@@ -1518,17 +1539,27 @@ def create_ai_studio_blueprint(
             return {
                 "enabled": False,
                 "can_use": False,
+                "locked": True,
+                "requires_plan": is_daily_tool,
+                "daily": is_daily_tool,
                 "is_unlimited": False,
                 "limit": 0,
                 "used": used,
                 "remaining": 0,
                 "source": source,
-                "reason": f"{label} usage is currently turned off for your account. Contact admin to unlock access.",
+                "reason": (
+                    f"{label} is locked on your current plan. Upgrade to a paid plan or contact admin to unlock it."
+                    if is_daily_tool
+                    else f"{label} usage is currently turned off for your account. Contact admin to unlock access."
+                ),
             }
         if limit < 0:
             return {
                 "enabled": True,
                 "can_use": True,
+                "locked": False,
+                "requires_plan": False,
+                "daily": is_daily_tool,
                 "is_unlimited": True,
                 "limit": -1,
                 "used": used,
@@ -1540,19 +1571,31 @@ def create_ai_studio_blueprint(
         return {
             "enabled": True,
             "can_use": rem > 0,
+            "locked": rem <= 0,
+            "requires_plan": is_daily_tool and rem <= 0,
+            "daily": is_daily_tool,
             "is_unlimited": False,
             "limit": limit,
             "used": used,
             "remaining": rem,
             "source": source,
-            "reason": "" if rem > 0 else f"You have reached your {label} limit ({used} / {limit}). Contact admin for more access or unlimited use.",
+            "reason": ""
+            if rem > 0
+            else (
+                f"You have used all {limit} daily request(s) for {label}. Upgrade to a paid plan or contact admin for more."
+                if is_daily_tool
+                else f"You have reached your {label} limit ({used} / {limit}). Contact admin for more access or unlimited use."
+            ),
         }
 
     def increment_tool_usage(uid, tool: str):
         used_key = TOOL_META[tool][3]
+        inc_fields = {used_key: 1}
+        if tool in ("mindmap", "qpaper"):
+            inc_fields[f"daily.{_today_key()}.{used_key}"] = 1
         studio_usage_col.update_one(
             {"user_id": uid},
-            {"$inc": {used_key: 1}, "$set": {"updated_at": _utc_now()}},
+            {"$inc": inc_fields, "$set": {"updated_at": _utc_now()}},
             upsert=True,
         )
 
@@ -2648,62 +2691,407 @@ def create_ai_studio_blueprint(
             return jsonify({"error": "Question paper not found."}), 404
         return jsonify({"ok": True})
 
+    def _build_qpaper_docx_bytes(
+        *,
+        subject: str,
+        set_name: str,
+        duration: str,
+        total_marks: int,
+        difficulty: str,
+        instructions: str,
+        sections: list,
+        mode: str,
+    ) -> bytes:
+        """Build a formal, university-exam-styled Question Paper DOCX."""
+        doc = DocxDocument()
+        for sec in doc.sections:
+            sec.top_margin = Inches(0.65)
+            sec.bottom_margin = Inches(0.65)
+            sec.left_margin = Inches(0.75)
+            sec.right_margin = Inches(0.75)
+            hp = sec.header.paragraphs[0]
+            hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            hr = hp.add_run(f"PANDAOX EXAMINATION PAPER  ·  {subject} ({set_name})")
+            hr.font.size = Pt(8.5)
+            hr.font.color.rgb = RGBColor(100, 116, 139)
+            fp = sec.footer.paragraphs[0]
+            fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            fr = fp.add_run(f"{subject}  |  ")
+            fr.font.size = Pt(8.5)
+            fr.font.color.rgb = RGBColor(100, 116, 139)
+            _add_word_page_number_field(fp)
+
+        # Formal Exam Header Banner Table
+        htbl = doc.add_table(rows=2, cols=1)
+        htbl.autofit = False
+        c_top = htbl.cell(0, 0)
+        c_top._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="1E1B4B"/>'))
+        c_top._tc.get_or_add_tcPr().append(
+            parse_xml(
+                f'<w:tcMar {nsdecls("w")}><w:top w:w="140" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/>'
+                f'<w:left w:w="180" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>'
+            )
+        )
+        pk = c_top.paragraphs[0]
+        pk.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pk.paragraph_format.space_after = Pt(2)
+        rk = pk.add_run("PANDAOX  ·  EXAMINATION QUESTION PAPER")
+        rk.bold = True
+        rk.font.size = Pt(9)
+        rk.font.color.rgb = RGBColor(165, 180, 252)
+
+        ps = c_top.add_paragraph()
+        ps.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        ps.paragraph_format.space_after = Pt(0)
+        rs = ps.add_run(subject + (" — Answer Key & Solutions" if mode == "key" else ""))
+        rs.bold = True
+        rs.font.size = Pt(17)
+        rs.font.color.rgb = RGBColor(255, 255, 255)
+
+        c_meta = htbl.cell(1, 0)
+        c_meta._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="EEF2FF"/>'))
+        c_meta._tc.get_or_add_tcPr().append(
+            parse_xml(
+                f'<w:tcMar {nsdecls("w")}><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/>'
+                f'<w:left w:w="180" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>'
+            )
+        )
+        pm = c_meta.paragraphs[0]
+        pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pm.paragraph_format.space_after = Pt(0)
+        rm = pm.add_run(
+            f"Paper Set: {set_name}     |     Time Allowed: {duration}     |     Maximum Marks: {total_marks}     |     Level: {difficulty}"
+        )
+        rm.bold = True
+        rm.font.size = Pt(9.5)
+        rm.font.color.rgb = RGBColor(30, 41, 59)
+
+        # Candidate fill-in line
+        if mode in ("paper", "both"):
+            pc = doc.add_paragraph()
+            pc.paragraph_format.space_before = Pt(8)
+            pc.paragraph_format.space_after = Pt(6)
+            rc = pc.add_run("Candidate Name: ____________________________    Roll No.: ______________    Date: ____________")
+            rc.font.size = Pt(9.5)
+            rc.font.color.rgb = RGBColor(71, 85, 105)
+
+            # General Instructions Box
+            itbl = doc.add_table(rows=1, cols=1)
+            ic = itbl.cell(0, 0)
+            ic._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="F8FAFC"/>'))
+            ic._tc.get_or_add_tcPr().append(
+                parse_xml(
+                    f'<w:tcBorders {nsdecls("w")}><w:left w:val="single" w:sz="18" w:space="0" w:color="4F46E5"/>'
+                    f'<w:top w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>'
+                    f'<w:right w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>'
+                    f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tcBorders>'
+                )
+            )
+            ic._tc.get_or_add_tcPr().append(
+                parse_xml(
+                    f'<w:tcMar {nsdecls("w")}><w:top w:w="80" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/>'
+                    f'<w:left w:w="140" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>'
+                )
+            )
+            ip = ic.paragraphs[0]
+            ip.paragraph_format.space_after = Pt(0)
+            ri_lbl = ip.add_run("General Instructions:  ")
+            ri_lbl.bold = True
+            ri_lbl.font.size = Pt(9.5)
+            ri_lbl.font.color.rgb = RGBColor(67, 56, 202)
+            _add_docx_math_runs(ip, format_math_in_text(instructions), size_pt=9.5, color_rgb=RGBColor(51, 65, 85), italic=True)
+
+            qnum = 1
+            for sec in sections:
+                sp = doc.add_paragraph()
+                sp.paragraph_format.space_before = Pt(12)
+                sp.paragraph_format.space_after = Pt(3)
+                sp._p.get_or_add_pPr().append(
+                    parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="10" w:space="3" w:color="4F46E5"/></w:pBdr>')
+                )
+                rs_t = sp.add_run(str(sec.get("title") or "Section"))
+                rs_t.bold = True
+                rs_t.font.size = Pt(12.5)
+                rs_t.font.color.rgb = RGBColor(30, 27, 75)
+
+                sec_inst = str(sec.get("section_instruction") or "").strip()
+                if sec_inst:
+                    sip = doc.add_paragraph()
+                    sip.paragraph_format.space_after = Pt(6)
+                    _add_docx_math_runs(sip, format_math_in_text(sec_inst), size_pt=9.5, color_rgb=RGBColor(79, 70, 229), italic=True, bold=True)
+
+                for q in (sec.get("questions") or []):
+                    qp = doc.add_paragraph()
+                    qp.paragraph_format.space_before = Pt(4)
+                    qp.paragraph_format.space_after = Pt(3)
+                    qp.paragraph_format.line_spacing = 1.18
+                    rq_num = qp.add_run(f"Q{qnum}.  ")
+                    rq_num.bold = True
+                    rq_num.font.size = Pt(10.5)
+                    rq_num.font.color.rgb = RGBColor(15, 23, 42)
+                    qtxt = format_math_in_text(str(q.get("question") or ""))
+                    _add_docx_math_runs(qp, qtxt, size_pt=10.5, color_rgb=RGBColor(15, 23, 42))
+                    marks = q.get("marks", 1)
+                    rm_q = qp.add_run(f"   [{marks} {'Mark' if str(marks) == '1' else 'Marks'}]")
+                    rm_q.bold = True
+                    rm_q.font.size = Pt(9.5)
+                    rm_q.font.color.rgb = RGBColor(79, 70, 229)
+
+                    for opt in (q.get("options") or []):
+                        op = doc.add_paragraph()
+                        op.paragraph_format.left_indent = Inches(0.35)
+                        op.paragraph_format.space_after = Pt(2)
+                        _add_docx_math_runs(op, format_math_in_text(str(opt)), size_pt=10, color_rgb=RGBColor(51, 65, 85))
+                    qnum += 1
+
+        if mode in ("key", "both"):
+            if mode == "both":
+                doc.add_page_break()
+            akp = doc.add_paragraph()
+            akp.paragraph_format.space_before = Pt(6)
+            akp.paragraph_format.space_after = Pt(8)
+            akp._p.get_or_add_pPr().append(
+                parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="12" w:space="4" w:color="10B981"/></w:pBdr>')
+            )
+            rak = akp.add_run(f"Answer Key & Detailed Solutions — {subject} ({set_name})")
+            rak.bold = True
+            rak.font.size = Pt(14)
+            rak.font.color.rgb = RGBColor(6, 95, 70)
+
+            qnum = 1
+            for sec in sections:
+                for q in (sec.get("questions") or []):
+                    ap = doc.add_paragraph()
+                    ap.paragraph_format.space_before = Pt(4)
+                    ap.paragraph_format.space_after = Pt(2)
+                    ra_n = ap.add_run(f"Q{qnum} Answer:  ")
+                    ra_n.bold = True
+                    ra_n.font.size = Pt(10)
+                    ra_n.font.color.rgb = RGBColor(4, 120, 87)
+                    _add_docx_math_runs(ap, format_math_in_text(str(q.get("answer") or "")), size_pt=10, color_rgb=RGBColor(15, 23, 42), bold=True)
+                    sol = format_math_in_text(str(q.get("solution") or ""))
+                    if sol:
+                        sp_sol = doc.add_paragraph()
+                        sp_sol.paragraph_format.left_indent = Inches(0.25)
+                        sp_sol.paragraph_format.space_after = Pt(5)
+                        rs_l = sp_sol.add_run("Solution: ")
+                        rs_l.italic = True
+                        rs_l.bold = True
+                        rs_l.font.size = Pt(9.5)
+                        rs_l.font.color.rgb = RGBColor(71, 85, 105)
+                        _add_docx_math_runs(sp_sol, sol, size_pt=9.5, color_rgb=RGBColor(51, 65, 85))
+                    qnum += 1
+
+        buf = io.BytesIO()
+        doc.save(buf)
+        return buf.getvalue()
+
+    def _build_qpaper_pdf_bytes(
+        *,
+        subject: str,
+        set_name: str,
+        duration: str,
+        total_marks: int,
+        difficulty: str,
+        instructions: str,
+        sections: list,
+        mode: str,
+    ) -> bytes:
+        """Build a formal, print-ready university-exam-styled Question Paper PDF."""
+        pdf_font, pdf_font_bold = _register_unicode_pdf_font()
+        buf = io.BytesIO()
+        rl_doc = SimpleDocTemplate(
+            buf,
+            pagesize=A4,
+            leftMargin=42,
+            rightMargin=42,
+            topMargin=46,
+            bottomMargin=44,
+        )
+
+        def _rl_safe(txt: str) -> str:
+            return unicode_scripts_to_reportlab_xml(html_lib.escape(txt or "")).replace("\n", "<br/>")
+
+        st_kicker = ParagraphStyle("QPKicker", fontName=pdf_font_bold, fontSize=8.5, leading=11, alignment=TA_CENTER, textColor=colors.HexColor("#c7d2fe"))
+        st_title = ParagraphStyle("QPTitle", fontName=pdf_font_bold, fontSize=16.5, leading=21, alignment=TA_CENTER, textColor=colors.white)
+        st_meta = ParagraphStyle("QPMeta", fontName=pdf_font_bold, fontSize=9.2, leading=13, alignment=TA_CENTER, textColor=colors.HexColor("#1e293b"))
+        st_cand = ParagraphStyle("QPCand", fontName=pdf_font, fontSize=9, leading=13, textColor=colors.HexColor("#475569"), spaceBefore=7, spaceAfter=6)
+        st_inst = ParagraphStyle("QPInst", fontName=pdf_font, fontSize=9.3, leading=13.5, textColor=colors.HexColor("#334155"))
+        st_sec = ParagraphStyle("QPSec", fontName=pdf_font_bold, fontSize=12, leading=16, textColor=colors.HexColor("#1e1b4b"))
+        st_sec_inst = ParagraphStyle("QPSecInst", fontName=pdf_font_bold, fontSize=9.3, leading=13, textColor=colors.HexColor("#4338ca"), spaceBefore=3, spaceAfter=6)
+        st_q = ParagraphStyle("QPQ", fontName=pdf_font, fontSize=10.3, leading=14.8, textColor=colors.HexColor("#0f172a"))
+        st_marks = ParagraphStyle("QPMarks", fontName=pdf_font_bold, fontSize=9.5, leading=14, alignment=TA_RIGHT, textColor=colors.HexColor("#4f46e5"))
+        st_opt = ParagraphStyle("QPOpt", fontName=pdf_font, fontSize=9.7, leading=13.5, leftIndent=22, textColor=colors.HexColor("#334155"), spaceAfter=2)
+        st_ak_hdr = ParagraphStyle("QPAKHdr", fontName=pdf_font_bold, fontSize=13.5, leading=18, textColor=colors.HexColor("#065f46"), spaceAfter=6)
+        st_ans = ParagraphStyle("QPAns", fontName=pdf_font, fontSize=10, leading=14, textColor=colors.HexColor("#0f172a"), spaceBefore=5, spaceAfter=2)
+        st_sol = ParagraphStyle("QPSol", fontName=pdf_font, fontSize=9.3, leading=13.2, leftIndent=14, textColor=colors.HexColor("#475569"), spaceAfter=5)
+
+        story = []
+        avail_w = A4[0] - 84
+
+        hdr_tbl = Table(
+            [
+                [Paragraph("PANDAOX  ·  EXAMINATION QUESTION PAPER", st_kicker)],
+                [Paragraph(_rl_safe(subject + (" — Answer Key & Solutions" if mode == "key" else "")), st_title)],
+                [Paragraph(_rl_safe(f"Set: {set_name}    |    Time Allowed: {duration}    |    Max Marks: {total_marks}    |    Difficulty: {difficulty}"), st_meta)],
+            ],
+            colWidths=[avail_w],
+        )
+        hdr_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (0, 1), colors.HexColor("#1e1b4b")),
+                    ("BACKGROUND", (0, 2), (0, 2), colors.HexColor("#eef2ff")),
+                    ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#4f46e5")),
+                    ("TOPPADDING", (0, 0), (0, 0), 9),
+                    ("BOTTOMPADDING", (0, 0), (0, 0), 2),
+                    ("TOPPADDING", (0, 1), (0, 1), 2),
+                    ("BOTTOMPADDING", (0, 1), (0, 1), 10),
+                    ("TOPPADDING", (0, 2), (0, 2), 6),
+                    ("BOTTOMPADDING", (0, 2), (0, 2), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                ]
+            )
+        )
+        story.append(hdr_tbl)
+
+        if mode in ("paper", "both"):
+            story.append(Paragraph("Candidate Name: ___________________________    Roll No.: ______________    Date: ____________", st_cand))
+            inst_tbl = Table(
+                [[Paragraph(f'<b><font color="#4338ca">General Instructions:</font></b> <i>{_rl_safe(format_math_in_text(instructions))}</i>', st_inst)]],
+                colWidths=[avail_w],
+            )
+            inst_tbl.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#4f46e5")),
+                        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                        ("TOPPADDING", (0, 0), (-1, -1), 7),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                    ]
+                )
+            )
+            story.append(inst_tbl)
+            story.append(Spacer(1, 8))
+
+            qnum = 1
+            for sec in sections:
+                sec_bar = Table([[Paragraph(_rl_safe(str(sec.get("title") or "Section")), st_sec)]], colWidths=[avail_w])
+                sec_bar.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f1f5f9")),
+                            ("LINEBELOW", (0, 0), (-1, -1), 1.2, colors.HexColor("#4f46e5")),
+                            ("TOPPADDING", (0, 0), (-1, -1), 5),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                        ]
+                    )
+                )
+                story.append(Spacer(1, 6))
+                story.append(sec_bar)
+                sec_inst = str(sec.get("section_instruction") or "").strip()
+                if sec_inst:
+                    story.append(Paragraph(f"<i>{_rl_safe(format_math_in_text(sec_inst))}</i>", st_sec_inst))
+                else:
+                    story.append(Spacer(1, 5))
+
+                for q in (sec.get("questions") or []):
+                    qtxt = format_math_in_text(str(q.get("question") or ""))
+                    marks = q.get("marks", 1)
+                    m_lbl = f"[{marks} {'Mark' if str(marks) == '1' else 'Marks'}]"
+                    qrow = Table(
+                        [[Paragraph(f"<b>Q{qnum}.</b> {_rl_safe(qtxt)}", st_q), Paragraph(m_lbl, st_marks)]],
+                        colWidths=[avail_w - 68, 68],
+                    )
+                    qrow.setStyle(
+                        TableStyle(
+                            [
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                            ]
+                        )
+                    )
+                    story.append(qrow)
+                    for opt in (q.get("options") or []):
+                        story.append(Paragraph(_rl_safe(format_math_in_text(str(opt))), st_opt))
+                    story.append(Spacer(1, 3))
+                    qnum += 1
+
+        if mode in ("key", "both"):
+            if mode == "both":
+                story.append(PageBreak())
+            story.append(Paragraph(_rl_safe(f"Answer Key & Detailed Solutions — {subject} ({set_name})"), st_ak_hdr))
+            story.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#10b981"), spaceAfter=8))
+            qnum = 1
+            for sec in sections:
+                for q in (sec.get("questions") or []):
+                    ans = format_math_in_text(str(q.get("answer") or ""))
+                    sol = format_math_in_text(str(q.get("solution") or ""))
+                    story.append(Paragraph(f'<b><font color="#047857">Q{qnum} Answer:</font></b> <b>{_rl_safe(ans)}</b>', st_ans))
+                    if sol:
+                        story.append(Paragraph(f"<i><b>Solution:</b></i> {_rl_safe(sol)}", st_sol))
+                    qnum += 1
+
+        def _draw_chrome(canvas_obj, _doc):
+            canvas_obj.saveState()
+            canvas_obj.setFont(pdf_font, 8.5)
+            canvas_obj.setFillColor(colors.HexColor("#64748b"))
+            canvas_obj.drawString(42, A4[1] - 28, f"PANDAOX Examination Paper · {set_name}")
+            canvas_obj.drawRightString(A4[0] - 42, 24, f"{subject[:40]}   |   Page {canvas_obj.getPageNumber()}")
+            canvas_obj.restoreState()
+
+        rl_doc.build(story, onFirstPage=_draw_chrome, onLaterPages=_draw_chrome)
+        return buf.getvalue()
+
     @bp.post("/api/studio/qpaper/export")
     @require_auth
     def export_qpaper():
         data = request.get_json(silent=True) or {}
         fmt = (data.get("format") or "pdf").strip().lower()
         mode = (data.get("mode") or "paper").strip().lower()  # paper | key | both
-        subject = (data.get("subject") or "Examination Paper").strip()
-        duration = (data.get("duration") or "3 Hours").strip()
-        total_marks = int(data.get("total_marks") or 50)
-        difficulty = (data.get("difficulty") or "Medium").strip()
-        pset = data.get("set") or {}
+        paper_obj = data.get("paper") or {}
+        subject = (data.get("subject") or paper_obj.get("subject") or "Examination Paper").strip()
+        duration = (data.get("duration") or paper_obj.get("duration") or "3 Hours").strip()
+        total_marks = int(data.get("total_marks") or paper_obj.get("total_marks") or 50)
+        difficulty = (data.get("difficulty") or paper_obj.get("difficulty") or "Medium").strip()
+        pset = data.get("set") or ((paper_obj.get("sets") or [{}])[int(data.get("set_index") or 0)] if paper_obj.get("sets") else {})
         set_name = str(pset.get("set_name") or "Set A")
         instructions = str(pset.get("instructions") or "Answer all questions clearly.")
         sections = pset.get("sections") or []
 
-        parts = [
-            f"<p><b>Set:</b> {html_lib.escape(set_name)} &nbsp;|&nbsp; <b>Duration:</b> {html_lib.escape(duration)} &nbsp;|&nbsp; <b>Max Marks:</b> {total_marks} &nbsp;|&nbsp; <b>Difficulty:</b> {html_lib.escape(difficulty)}</p>",
-            f"<p><i>General Instructions: {html_lib.escape(instructions)}</i></p><hr/>",
-        ]
-        if mode in ("paper", "both"):
-            qnum = 1
-            for sec in sections:
-                parts.append(f"<h2>{html_lib.escape(str(sec.get('title') or 'Section'))}</h2>")
-                sec_inst = str(sec.get("section_instruction") or "").strip()
-                if sec_inst:
-                    parts.append(f"<p><i>{html_lib.escape(sec_inst)}</i></p>")
-                for q in (sec.get("questions") or []):
-                    qtxt = format_math_in_text(str(q.get("question") or ""))
-                    marks = q.get("marks", 1)
-                    parts.append(f"<p><b>Q{qnum}.</b> {html_lib.escape(qtxt)} <b>[{marks} Marks]</b></p>")
-                    opts = q.get("options") or []
-                    if opts:
-                        parts.append("<ul>" + "".join(f"<li>{html_lib.escape(format_math_in_text(str(o)))}</li>" for o in opts) + "</ul>")
-                    qnum += 1
-        if mode in ("key", "both"):
-            if mode == "both":
-                parts.append('<div class="page-break"></div>')
-            parts.append("<h1>Answer Key &amp; Detailed Solutions</h1>")
-            qnum = 1
-            for sec in sections:
-                for q in (sec.get("questions") or []):
-                    ans = format_math_in_text(str(q.get("answer") or ""))
-                    sol = format_math_in_text(str(q.get("solution") or ""))
-                    parts.append(f"<p><b>Q{qnum} Answer:</b> {html_lib.escape(ans)}</p>")
-                    if sol:
-                        parts.append(f"<p><i>Solution:</i> {html_lib.escape(sol)}</p>")
-                    qnum += 1
-
-        content_html = "\n".join(parts)
         title = f"{subject} ({set_name})" + (" — Answer Key" if mode == "key" else "")
         if fmt == "docx":
-            raw = _build_docx_bytes(title=title, content_html=content_html, header_text=f"PANDAOX Exam Paper · {set_name}", footer_text=subject, page_numbers=True)
+            raw = _build_qpaper_docx_bytes(
+                subject=subject,
+                set_name=set_name,
+                duration=duration,
+                total_marks=total_marks,
+                difficulty=difficulty,
+                instructions=instructions,
+                sections=sections,
+                mode=mode,
+            )
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         else:
             fmt = "pdf"
-            raw = _build_pdf_bytes(title=title, content_html=content_html, header_text=f"PANDAOX Exam Paper · {set_name}", footer_text=subject, page_numbers=True)
+            raw = _build_qpaper_pdf_bytes(
+                subject=subject,
+                set_name=set_name,
+                duration=duration,
+                total_marks=total_marks,
+                difficulty=difficulty,
+                instructions=instructions,
+                sections=sections,
+                mode=mode,
+            )
             mime = "application/pdf"
         return send_file(io.BytesIO(raw), mimetype=mime, as_attachment=True, download_name=_safe_filename(title, fmt))
 

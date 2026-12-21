@@ -731,3 +731,13 @@ button,input,select,textarea{font:inherit;color:inherit}
 @media (max-width:760px){
   .mm-canvas-wrap{height:400px}
 }
+.nav-lock-badge{
+  margin-left:auto;font-size:.78rem;line-height:1;opacity:.9;
+}
+.studio-lock-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;
+  padding:.9rem 1.1rem;border-radius:12px;margin-bottom:1rem;
+  background:linear-gradient(135deg, rgba(239,68,68,.12), rgba(79,70,229,.1));
+  border:1px solid rgba(239,68,68,.35);
+}
+.studio-lock-banner[hidden]{display:none}

@@ -16,7 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<link rel="stylesheet" href="css/style.css?v=22">
+<link rel="stylesheet" href="css/style.css?v=23">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -155,10 +155,12 @@
       <button type="button" class="feature-btn" id="navMindmap" data-view="mindmap">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="9.6" y1="10.2" x2="6.6" y2="7.4"/><line x1="14.4" y1="10.2" x2="17.4" y2="7.4"/><line x1="9.6" y1="13.8" x2="6.6" y2="16.6"/><line x1="14.4" y1="13.8" x2="17.4" y2="16.6"/></svg>
         <span>AI Mind Map &amp; Diagram</span>
+        <span class="nav-lock-badge" id="navMindmapLock" hidden title="Locked — Upgrade plan to unlock">🔒</span>
       </button>
       <button type="button" class="feature-btn" id="navQpaper" data-view="qpaper">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>AI Question Paper</span>
+        <span class="nav-lock-badge" id="navQpaperLock" hidden title="Locked — Upgrade plan to unlock">🔒</span>
       </button>
       <button type="button" class="feature-btn" id="navCareer" data-view="career">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
@@ -643,6 +645,13 @@
             <button type="button" class="btn" data-back-chat>Back</button>
           </div>
         </div>
+        <div id="mmLockBanner" class="studio-lock-banner" hidden>
+          <div class="lock-txt">
+            <strong>🔒 AI Mind Map &amp; Diagram Maker is Locked</strong>
+            <p id="mmLockMsg" class="muted small" style="margin:4px 0 0">Upgrade to a paid plan or contact the administrator to unlock access.</p>
+          </div>
+          <button type="button" class="btn primary sm" data-go-billing>Take a Paid Plan →</button>
+        </div>
 
         <div class="studio-grid">
           <div class="card-panel">
@@ -730,6 +739,13 @@
             <button type="button" class="btn" id="qpExpDocxBtn" disabled>Export DOCX</button>
             <button type="button" class="btn" data-back-chat>Back</button>
           </div>
+        </div>
+        <div id="qpLockBanner" class="studio-lock-banner" hidden>
+          <div class="lock-txt">
+            <strong>🔒 AI Question Paper Generator is Locked</strong>
+            <p id="qpLockMsg" class="muted small" style="margin:4px 0 0">Upgrade to a paid plan or contact the administrator to unlock access.</p>
+          </div>
+          <button type="button" class="btn primary sm" data-go-billing>Take a Paid Plan →</button>
         </div>
 
         <div class="studio-grid">
@@ -1022,6 +1038,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
 <script src="js/app.js?v=36"></script>
-<script src="js/studio.js?v=7"></script>
+<script src="js/studio.js?v=8"></script>
 </body>
 </html>
