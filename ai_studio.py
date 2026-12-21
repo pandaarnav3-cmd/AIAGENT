@@ -1401,25 +1401,31 @@ def create_ai_studio_blueprint(
     qpaper_col = db["pilot_question_papers"]
 
     def _call_ollama_for_studio(prompt: str):
-        """Use OLLAMA_API_KEY exclusively for Mind Map & Question Paper (no Gemini/Groq fallback)."""
-        ollama_key = os.environ.get("OLLAMA_API_KEY", "").strip()
-        ollama_model = os.environ.get("OLLAMA_MODEL", "deepseek-v4.1-flash").strip() or "deepseek-v4.1-flash"
-        if not ollama_key:
-            raise RuntimeError("OLLAMA_API_KEY is not configured.")
-        last_err = "Unknown Ollama API error"
-        for model_name in dict.fromkeys([ollama_model, "gpt-oss:120b"]):
+        """Use dedicated GROQ_API_KEY_2 exclusively for Mind Map & Question Paper."""
+        groq_key_2 = os.environ.get("GROQ_API_KEY_2", "").strip()
+        if not groq_key_2:
+            raise RuntimeError("GROQ_API_KEY_2 is not configured.")
+        primary = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+        fallback = os.environ.get("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
+        extra = os.environ.get("GROQ_EXTRA_FALLBACK_MODEL", "qwen/qwen3.8-27b").strip() or "qwen/qwen3.8-27b"
+        last_err = "Unknown Groq API error"
+        for model_name in dict.fromkeys([primary, fallback, extra]):
             try:
+                payload = {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.4,
+                    "max_tokens": 4096,
+                }
+                if "gpt-oss" in model_name:
+                    payload["reasoning_effort"] = "low"
                 resp = requests.post(
-                    "https://ollama.com/v1/chat/completions",
+                    "https://api.groq.com/openai/v1/chat/completions",
                     headers={
-                        "Authorization": f"Bearer {ollama_key}",
+                        "Authorization": f"Bearer {groq_key_2}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": model_name,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.4,
-                    },
+                    json=payload,
                     timeout=45,
                 )
                 if resp.ok:
@@ -1430,8 +1436,8 @@ def create_ai_studio_blueprint(
                         .strip()
                     )
                     if content:
-                        return content, f"Ollama ({model_name})"
-                    last_err = f"Ollama ({model_name}) returned an empty response."
+                        return content, f"Groq #2 ({model_name})"
+                    last_err = f"Groq #2 ({model_name}) returned an empty response."
                 else:
                     msg = resp.text[:220]
                     try:
@@ -1439,11 +1445,11 @@ def create_ai_studio_blueprint(
                         msg = (err_json.get("error") or {}).get("message") or msg
                     except Exception:
                         pass
-                    last_err = f"Ollama ({model_name}) HTTP {resp.status_code}: {msg}"
-                    print(f"[ollama-studio] {last_err}")
+                    last_err = f"Groq #2 ({model_name}) HTTP {resp.status_code}: {msg}"
+                    print(f"[groq2-studio] {last_err}")
             except Exception as exc:
-                last_err = f"Ollama ({model_name}) error: {exc}"
-                print(f"[ollama-studio] {last_err}")
+                last_err = f"Groq #2 ({model_name}) error: {exc}"
+                print(f"[groq2-studio] {last_err}")
         raise RuntimeError(last_err)
 
     def ensure_studio_indexes():
