@@ -1393,6 +1393,7 @@ def create_ai_studio_blueprint(
     get_plan_map,
     call_image_fn=None,
     extract_image_text_fn=None,
+    record_api_usage_fn=None,
 ):
     bp = Blueprint("ai_studio", __name__)
     ppt_col = db["pilot_presentations"]
@@ -1430,6 +1431,8 @@ def create_ai_studio_blueprint(
                     timeout=45,
                 )
                 if resp.ok:
+                    if record_api_usage_fn:
+                        record_api_usage_fn("groq_2", status_code=resp.status_code, model=model_name, headers=resp.headers)
                     content = (
                         (resp.json().get("choices") or [{}])[0]
                         .get("message", {})
@@ -1446,9 +1449,13 @@ def create_ai_studio_blueprint(
                         msg = (err_json.get("error") or {}).get("message") or msg
                     except Exception:
                         pass
+                    if record_api_usage_fn:
+                        record_api_usage_fn("groq_2", status_code=resp.status_code, model=model_name, error=msg, headers=resp.headers)
                     last_err = f"Groq #2 ({model_name}) HTTP {resp.status_code}: {msg}"
                     print(f"[groq2-studio] {last_err}")
             except Exception as exc:
+                if record_api_usage_fn:
+                    record_api_usage_fn("groq_2", status_code=0, model=model_name, error=str(exc))
                 last_err = f"Groq #2 ({model_name}) error: {exc}"
                 print(f"[groq2-studio] {last_err}")
         raise RuntimeError(last_err)

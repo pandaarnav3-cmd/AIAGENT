@@ -381,21 +381,28 @@ def call_gemini(history: list, mode: str, *, use_vision: bool = False, key_overr
         "generationConfig": {"temperature": 0.7},
     }
     url = f"{GEMINI_BASE_URL}/{model}:generateContent"
-    resp = requests.post(
-        url,
-        headers={
-            "x-goog-api-key": api_key,
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=30 if use_vision else 20,
-    )
+    key_id = "gemini_2" if (GEMINI_IMAGE_API_KEY and api_key == GEMINI_IMAGE_API_KEY) else "gemini_1"
+    try:
+        resp = requests.post(
+            url,
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30 if use_vision else 20,
+        )
+    except requests.RequestException as exc:
+        _feature_helpers["record_api_key_usage"](key_id, status_code=0, model=model, error=str(exc))
+        raise
     if not resp.ok:
         try:
             err_msg = resp.json().get("error", {}).get("message", resp.text)
         except ValueError:
             err_msg = resp.text
+        _feature_helpers["record_api_key_usage"](key_id, status_code=resp.status_code, model=model, error=err_msg)
         raise RuntimeError(f"Gemini API error ({resp.status_code}): {err_msg}")
+    _feature_helpers["record_api_key_usage"](key_id, status_code=resp.status_code, model=model)
 
     data = resp.json()
     candidates = data.get("candidates") or []
@@ -437,95 +444,64 @@ def _clean_image_prompt(prompt: str) -> str:
 
 
 def _call_pollinations_image(prompt: str):
-    """Generate a realistic image via Pollinations.ai (uses POLLINATIONS_API_KEY first)."""
+    """Generate a realistic image strictly via Pollinations.ai (no Gemini fallback)."""
     clean = _clean_image_prompt(prompt)
     seed = random.randint(1, 9_999_999)
     encoded = quote(clean[:400], safe="")
     errors = []
+    hdrs = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"} if POLLINATIONS_API_KEY else {}
 
     if POLLINATIONS_API_KEY:
-        try:
-            resp = requests.get(
-                f"https://gen.pollinations.ai/image/{encoded}",
-                headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"},
-                params={
-                    "width": 1024,
-                    "height": 1024,
-                    "model": POLLINATIONS_MODEL,
-                    "seed": seed,
-                    "nologo": "true",
-                },
-                timeout=45,
-            )
-            ct = (resp.headers.get("Content-Type") or "").lower()
-            if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
-                b64 = base64.b64encode(resp.content).decode("ascii")
-                mime = ct.split(";", 1)[0].strip() or "image/jpeg"
-                return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
-            errors.append(f"gen.pollinations.ai HTTP {resp.status_code}")
-        except requests.RequestException as exc:
-            errors.append(f"gen.pollinations.ai: {exc}")
+        for params in (
+            {"width": 1024, "height": 1024, "model": POLLINATIONS_MODEL, "seed": seed, "nologo": "true"},
+            {"width": 1024, "height": 1024, "seed": seed, "nologo": "true"},
+        ):
+            try:
+                resp = requests.get(
+                    f"https://gen.pollinations.ai/image/{encoded}",
+                    headers=hdrs,
+                    params=params,
+                    timeout=55,
+                )
+                ct = (resp.headers.get("Content-Type") or "").lower()
+                if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
+                    _feature_helpers["record_api_key_usage"]("pollinations", status_code=200, model=params.get("model", "default"))
+                    b64 = base64.b64encode(resp.content).decode("ascii")
+                    mime = ct.split(";", 1)[0].strip() or "image/jpeg"
+                    return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
+                _feature_helpers["record_api_key_usage"]("pollinations", status_code=resp.status_code, model=params.get("model", "default"), error=f"gen.pollinations.ai HTTP {resp.status_code}")
+                errors.append(f"gen.pollinations.ai HTTP {resp.status_code}")
+            except requests.RequestException as exc:
+                _feature_helpers["record_api_key_usage"]("pollinations", status_code=0, model=params.get("model", "default"), error=str(exc))
+                errors.append(f"gen.pollinations.ai: {exc}")
 
-    # Anonymous fallback if authenticated endpoint fails temporarily
-    resp = requests.get(
-        f"https://image.pollinations.ai/prompt/{encoded}",
-        params={"width": 1024, "height": 1024, "seed": seed, "nologo": "true"},
-        timeout=35,
-    )
-    ct = (resp.headers.get("Content-Type") or "").lower()
-    if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
-        b64 = base64.b64encode(resp.content).decode("ascii")
-        mime = ct.split(";", 1)[0].strip() or "image/jpeg"
-        return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
-    errors.append(f"image.pollinations.ai HTTP {resp.status_code}")
-    raise RuntimeError("Pollinations error: " + " | ".join(errors))
+    # Secondary Pollinations endpoint (with Bearer key if configured)
+    try:
+        resp = requests.get(
+            f"https://image.pollinations.ai/prompt/{encoded}",
+            headers=hdrs,
+            params={"width": 1024, "height": 1024, "seed": seed, "nologo": "true"},
+            timeout=45,
+        )
+        ct = (resp.headers.get("Content-Type") or "").lower()
+        if resp.status_code == 200 and ct.startswith("image/") and len(resp.content) > 5000:
+            _feature_helpers["record_api_key_usage"]("pollinations", status_code=200, model="image.pollinations.ai")
+            b64 = base64.b64encode(resp.content).decode("ascii")
+            mime = ct.split(";", 1)[0].strip() or "image/jpeg"
+            return f"data:{mime};base64,{b64}", f"Generated image for: *{clean}*"
+        _feature_helpers["record_api_key_usage"]("pollinations", status_code=resp.status_code, model="image.pollinations.ai", error=f"image.pollinations.ai HTTP {resp.status_code}")
+        errors.append(f"image.pollinations.ai HTTP {resp.status_code}")
+    except requests.RequestException as exc:
+        _feature_helpers["record_api_key_usage"]("pollinations", status_code=0, model="image.pollinations.ai", error=str(exc))
+        errors.append(f"image.pollinations.ai: {exc}")
+
+    hint = " (Make sure POLLINATIONS_API_KEY is set in environment variables.)" if not POLLINATIONS_API_KEY else ""
+    raise RuntimeError("Pollinations error: " + " | ".join(errors) + hint)
 
 
 def call_gemini_image(prompt: str):
-    """Primary: Pollinations.ai (POLLINATIONS_API_KEY). Fallback: Gemini image models."""
-    errors = []
-
-    try:
-        return _call_pollinations_image(prompt)
-    except (requests.RequestException, RuntimeError) as exc:
-        print(f"[image-fallback] Pollinations failed: {exc}")
-        errors.append(str(exc))
-
-    api_key = GEMINI_IMAGE_API_KEY or GEMINI_API_KEY
-    if api_key:
-        for model in (GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "gemini-3.1-flash-image"):
-            if not model:
-                continue
-            try:
-                resp = requests.post(
-                    f"{GEMINI_BASE_URL}/{model}:generateContent",
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
-                    },
-                    timeout=20,
-                )
-            except requests.RequestException as exc:
-                errors.append(f"{model}: {exc}")
-                continue
-            if resp.status_code == 429:
-                errors.append(f"{model}: HTTP 429")
-                break
-            if not resp.ok:
-                errors.append(f"{model}: HTTP {resp.status_code}")
-                continue
-            data = resp.json()
-            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-            caption_parts = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
-            for p in parts:
-                inline = p.get("inlineData") or p.get("inline_data")
-                if inline and inline.get("data"):
-                    mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-                    return f"data:{mime};base64,{inline['data']}", "\n".join(caption_parts).strip()
-            errors.append(f"{model}: no image returned")
-
-    raise RuntimeError("Could not generate image. " + " | ".join(errors))
+    """Image generation uses Pollinations.ai only (no Gemini image generation)."""
+    return _call_pollinations_image(prompt)
 
 
 def call_groq(history: list, mode: str, model: str) -> str:
@@ -546,21 +522,27 @@ def call_groq(history: list, mode: str, model: str) -> str:
     if "gpt-oss" in model:
         payload["reasoning_effort"] = "low"
 
-    resp = requests.post(
-        GROQ_CHAT_URL,
-        headers={
-            "Authorization": f"Bearer {GROQ_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=25,
-    )
+    try:
+        resp = requests.post(
+            GROQ_CHAT_URL,
+            headers={
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=25,
+        )
+    except requests.RequestException as exc:
+        _feature_helpers["record_api_key_usage"]("groq_1", status_code=0, model=model, error=str(exc))
+        raise
     if not resp.ok:
         try:
             err_msg = resp.json().get("error", {}).get("message", resp.text)
         except ValueError:
             err_msg = resp.text
+        _feature_helpers["record_api_key_usage"]("groq_1", status_code=resp.status_code, model=model, error=err_msg, headers=resp.headers)
         raise RuntimeError(f"Groq API error ({resp.status_code}) on {model}: {err_msg}")
+    _feature_helpers["record_api_key_usage"]("groq_1", status_code=resp.status_code, model=model, headers=resp.headers)
 
     data = resp.json()
     choices = data.get("choices") or []
@@ -1258,6 +1240,7 @@ _studio_bp, _studio_helpers = create_ai_studio_blueprint(
     get_plan_map=_feature_helpers["get_plan_map"],
     call_image_fn=_call_pollinations_image,
     extract_image_text_fn=_extract_text_from_image,
+    record_api_usage_fn=_feature_helpers["record_api_key_usage"],
 )
 app.register_blueprint(_studio_bp)
 

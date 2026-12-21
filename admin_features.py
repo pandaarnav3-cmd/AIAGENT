@@ -1667,6 +1667,141 @@ def create_feature_blueprint(
             return jsonify({"error": "Resume not found."}), 404
         return jsonify({"ok": True})
 
+    api_keys_col = db["pilot_api_key_usage"]
+
+    def _mask_key(val: str) -> str:
+        s = (val or "").strip()
+        if not s:
+            return "Not set"
+        return f"••••{s[-4:]}" if len(s) >= 4 else "••••"
+
+    def record_api_key_usage(
+        key_id: str,
+        *,
+        status_code: int = 200,
+        model: str = "",
+        error: str = "",
+        headers=None,
+    ):
+        """Record per-API-key request counts, errors, and live provider rate-limit headers."""
+        try:
+            today = _today_key()
+            ok = 200 <= int(status_code or 0) < 400
+            inc_doc = {
+                "requests_total": 1,
+                f"daily.{today}.requests": 1,
+            }
+            if not ok:
+                inc_doc["errors_total"] = 1
+                inc_doc[f"daily.{today}.errors"] = 1
+                if int(status_code or 0) == 429:
+                    inc_doc["rate_limits_429"] = 1
+                    inc_doc[f"daily.{today}.rate_limits_429"] = 1
+
+            set_doc = {
+                "last_status": int(status_code or 0),
+                "last_used_at": _utc_now(),
+                "last_model": (model or "")[:120],
+                "last_error": ("" if ok else (error or f"HTTP {status_code}"))[:300],
+            }
+            if headers:
+                rl = {}
+                for hdr_key, out_key in (
+                    ("x-ratelimit-limit-requests", "limit_requests"),
+                    ("x-ratelimit-remaining-requests", "remaining_requests"),
+                    ("x-ratelimit-reset-requests", "reset_requests"),
+                    ("x-ratelimit-limit-tokens", "limit_tokens"),
+                    ("x-ratelimit-remaining-tokens", "remaining_tokens"),
+                    ("x-ratelimit-reset-tokens", "reset_tokens"),
+                ):
+                    v = headers.get(hdr_key)
+                    if v is not None and str(v).strip() != "":
+                        rl[out_key] = str(v).strip()
+                if rl:
+                    set_doc["rate_limit"] = rl
+
+            api_keys_col.update_one(
+                {"_id": key_id},
+                {"$inc": inc_doc, "$set": set_doc},
+                upsert=True,
+            )
+        except Exception as exc:
+            print(f"[api-key-track] {key_id} err: {exc}")
+
+    @bp.get("/api/admin/api-keys")
+    @require_admin
+    def admin_api_keys_status():
+        today = _today_key()
+        docs = {d["_id"]: d for d in api_keys_col.find({})}
+        specs = [
+            {
+                "id": "gemini_1",
+                "env": "GEMINI_API_KEY",
+                "provider": "Google Gemini",
+                "tools": "Primary Chat, Docs Maker, PPT Maker, Career Advisor, Resume",
+                "limit_type": "App Tracked (429 detected; Google API has no quota header)",
+                "raw": os.environ.get("GEMINI_API_KEY", ""),
+            },
+            {
+                "id": "gemini_2",
+                "env": "GEMINI_IMAGE_API_KEY",
+                "provider": "Google Gemini #2",
+                "tools": "Backup Chat & Vision / Syllabus Image OCR",
+                "limit_type": "App Tracked (429 detected; Google API has no quota header)",
+                "raw": os.environ.get("GEMINI_IMAGE_API_KEY", ""),
+            },
+            {
+                "id": "groq_1",
+                "env": "GROQ_API_KEY",
+                "provider": "Groq",
+                "tools": "Backup Chat, Docs Maker, PPT Maker, Career Advisor",
+                "limit_type": "Live Provider Headers (RPM / TPM / Remaining)",
+                "raw": os.environ.get("GROQ_API_KEY", ""),
+            },
+            {
+                "id": "groq_2",
+                "env": "GROQ_API_KEY_2",
+                "provider": "Groq #2",
+                "tools": "AI Mind Map & Diagram, AI Question Paper (Dedicated)",
+                "limit_type": "Live Provider Headers (RPM / TPM / Remaining)",
+                "raw": os.environ.get("GROQ_API_KEY_2", ""),
+            },
+            {
+                "id": "pollinations",
+                "env": "POLLINATIONS_API_KEY",
+                "provider": "Pollinations.ai",
+                "tools": "Image Generation Only",
+                "limit_type": "App Tracked (HTTP 402 / error status)",
+                "raw": os.environ.get("POLLINATIONS_API_KEY", ""),
+            },
+        ]
+        items = []
+        for sp in specs:
+            d = docs.get(sp["id"]) or {}
+            daily = (d.get("daily") or {}).get(today) or {}
+            items.append(
+                {
+                    "id": sp["id"],
+                    "env": sp["env"],
+                    "provider": sp["provider"],
+                    "tools": sp["tools"],
+                    "limit_type": sp["limit_type"],
+                    "configured": bool((sp["raw"] or "").strip()),
+                    "masked_key": _mask_key(sp["raw"]),
+                    "requests_today": int(daily.get("requests", 0)),
+                    "errors_today": int(daily.get("errors", 0)),
+                    "requests_total": int(d.get("requests_total", 0)),
+                    "errors_total": int(d.get("errors_total", 0)),
+                    "rate_limits_429": int(d.get("rate_limits_429", 0)),
+                    "last_status": d.get("last_status"),
+                    "last_model": d.get("last_model", ""),
+                    "last_error": d.get("last_error", ""),
+                    "last_used_at": _iso(d.get("last_used_at")),
+                    "rate_limit": d.get("rate_limit") or {},
+                }
+            )
+        return jsonify({"date": today, "keys": items})
+
     def delete_user_data(oid):
         res = users_col.delete_one({"_id": oid})
         if res.deleted_count == 0:
@@ -1685,5 +1820,6 @@ def create_feature_blueprint(
         "get_effective_daily_limit": get_effective_daily_limit,
         "get_today_usage": get_today_usage,
         "increment_today_usage": increment_today_usage,
+        "record_api_key_usage": record_api_key_usage,
         "delete_user_data": delete_user_data,
     }
