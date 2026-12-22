@@ -1839,7 +1839,11 @@ function addMessage(role, text, imageUrl = '') {
   }
   m.append(who, body); $('messages').append(m); scrollDown(); return body;
 }
-function scrollDown() { const el = $('messages'); el.scrollTop = el.scrollHeight; }
+function scrollDown() {
+  const el = $('messages');
+  if (!el) return;
+  requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+}
 
 /* ---------- Image Upload Helper ---------- */
 function clearAttachedImage() {

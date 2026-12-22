@@ -24,8 +24,22 @@
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
+  const MAX_STUDIO_FILE_BYTES = 5 * 1024 * 1024;
+
+  function validateStudioFile(file) {
+    if (!file) return true;
+    if (file.size > MAX_STUDIO_FILE_BYTES) {
+      toast(`"${file.name}" exceeds the 5 MB maximum upload limit.`, 'error');
+      return false;
+    }
+    return true;
+  }
+
   function readFileAsBase64(file) {
     return new Promise((resolve, reject) => {
+      if (file && file.size > MAX_STUDIO_FILE_BYTES) {
+        return reject(new Error(`"${file.name}" exceeds the 5 MB maximum upload limit.`));
+      }
       const fr = new FileReader();
       fr.onload = () => resolve(fr.result);
       fr.onerror = () => reject(new Error('Could not read file.'));
@@ -265,7 +279,9 @@
       const btn = $('pptGenerateBtn');
       const prompt = $('pptPrompt').value.trim();
       const file = $('pptFileInput').files[0];
+      const refFile = $('pptRefFileInput') ? $('pptRefFileInput').files[0] : null;
       if (!prompt && !file) return toast('Enter a topic/prompt or upload a PDF/DOCX file.', 'error');
+      if (!validateStudioFile(file) || !validateStudioFile(refFile)) return;
       btn.disabled = true;
       btn.textContent = 'Generating slides…';
       try {
@@ -281,6 +297,10 @@
         if (file) {
           payload.file_name = file.name;
           payload.file_data = await readFileAsBase64(file);
+        }
+        if (refFile) {
+          payload.ref_file_name = refFile.name;
+          payload.ref_file_data = await readFileAsBase64(refFile);
         }
         const d = await api('/api/studio/ppt/generate', 'POST', payload);
         ST.pptDeck = d.presentation;
@@ -471,11 +491,13 @@
       const btn = $('docsGenerateBtn');
       const title = $('docsTitle').value.trim();
       const prompt = $('docsPrompt').value.trim();
-      if (!prompt && !title) return toast('Enter a topic or document title.', 'error');
+      const refFile = $('docsRefFileInput') ? $('docsRefFileInput').files[0] : null;
+      if (!prompt && !title && !refFile) return toast('Enter a topic, document title, or upload a reference DOCX/PDF.', 'error');
+      if (!validateStudioFile(refFile)) return;
       btn.disabled = true;
       btn.textContent = 'Generating…';
       try {
-        const d = await api('/api/studio/docs/generate', 'POST', {
+        const payload = {
           doc_type: $('docsType').value,
           title,
           prompt,
@@ -484,7 +506,12 @@
           footer_text: $('docsFooter').value.trim(),
           page_numbers: $('docsPageNums').checked,
           font: $('docsFont').value,
-        });
+        };
+        if (refFile) {
+          payload.ref_file_name = refFile.name;
+          payload.ref_file_data = await readFileAsBase64(refFile);
+        }
+        const d = await api('/api/studio/docs/generate', 'POST', payload);
         ST.docId = d.document.id;
         $('docsTitle').value = d.document.title;
         $('docsEditor').innerHTML = d.document.content_html;
@@ -1376,6 +1403,15 @@
     btn.addEventListener('click', () => {
       if (typeof window.switchView === 'function') window.switchView('billing');
       else if ($('navBilling')) $('navBilling').click();
+    });
+  });
+
+  ['pptFileInput', 'pptRefFileInput', 'docsRefFileInput', 'mmFileInput', 'qpFileInput'].forEach(id => {
+    const inp = $(id);
+    if (!inp) return;
+    inp.addEventListener('change', () => {
+      const f = inp.files && inp.files[0];
+      if (f && !validateStudioFile(f)) inp.value = '';
     });
   });
 

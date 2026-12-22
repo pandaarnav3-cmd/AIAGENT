@@ -16,7 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<link rel="stylesheet" href="css/style.css?v=23">
+<link rel="stylesheet" href="css/style.css?v=24">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -434,8 +434,11 @@
             <label class="field">Optional Title Override
               <input id="pptTitleInput" type="text" placeholder="Auto-generated if left blank">
             </label>
-            <label class="field">Upload Source PDF or DOCX (optional)
+            <label class="field">Upload Source PDF or DOCX (optional, max 5 MB)
               <input id="pptFileInput" type="file" accept=".pdf,.docx,.txt">
+            </label>
+            <label class="field">Reference PPTX or PDF (optional — match its style/structure, max 5 MB)
+              <input id="pptRefFileInput" type="file" accept=".pptx,.pdf">
             </label>
             <div class="field-row-2">
               <label class="field">Slides: <strong id="pptCountLabel">8</strong>
@@ -560,6 +563,9 @@
             </label>
             <label class="field">Document Title<input id="docsTitle" type="text" placeholder="e.g., Renewable Energy Project Report"></label>
             <label class="field">Instructions / Topic<textarea id="docsPrompt" rows="3" placeholder="Describe sections, audience, word length, or key points…"></textarea></label>
+            <label class="field">Reference DOCX or PDF (optional — match its format/structure, max 5 MB)
+              <input id="docsRefFileInput" type="file" accept=".docx,.pdf">
+            </label>
             <button type="button" class="btn primary block" id="docsGenerateBtn">Generate Document</button>
 
             <div class="divider-line"></div>
@@ -1037,7 +1043,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
-<script src="js/app.js?v=36"></script>
-<script src="js/studio.js?v=8"></script>
+<script src="js/app.js?v=37"></script>
+<script src="js/studio.js?v=9"></script>
 </body>
 </html>

@@ -6,6 +6,8 @@ import io
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import quote
@@ -105,8 +107,11 @@ def _safe_filename(name: str, ext: str) -> str:
     return f"{clean}.{ext.lstrip('.')}"
 
 
+MAX_STUDIO_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
 def _extract_uploaded_text(filename: str, raw_bytes: bytes) -> str:
-    """Extract plain text from uploaded PDF, DOCX, or TXT bytes."""
+    """Extract plain text from uploaded PDF, DOCX, PPTX, or TXT bytes."""
     ext = (filename.rsplit(".", 1)[-1] if "." in (filename or "") else "").lower()
     if ext == "pdf":
         reader = PdfReader(io.BytesIO(raw_bytes))
@@ -116,7 +121,7 @@ def _extract_uploaded_text(filename: str, raw_bytes: bytes) -> str:
             if t:
                 pages.append(t)
         return "\n\n".join(pages).strip()
-    if ext in ("docx",):
+    if ext == "docx":
         doc = DocxDocument(io.BytesIO(raw_bytes))
         parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
         for tbl in doc.tables:
@@ -125,6 +130,19 @@ def _extract_uploaded_text(filename: str, raw_bytes: bytes) -> str:
                 if vals:
                     parts.append(" | ".join(vals))
         return "\n".join(parts).strip()
+    if ext == "pptx":
+        slides_txt = []
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            slide_files = sorted(
+                (n for n in zf.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)),
+            )
+            for idx, sname in enumerate(slide_files[:40], start=1):
+                root = ET.fromstring(zf.read(sname))
+                texts = [el.text.strip() for el in root.iter() if el.tag.endswith("}t") and el.text and el.text.strip()]
+                if texts:
+                    slides_txt.append(f"Slide {idx}: " + " | ".join(texts))
+        return "\n".join(slides_txt).strip()
     # Default: TXT / MD / CSV
     try:
         return raw_bytes.decode("utf-8", errors="replace").strip()
@@ -132,19 +150,26 @@ def _extract_uploaded_text(filename: str, raw_bytes: bytes) -> str:
         return ""
 
 
-def _read_request_file_text(data: dict, extract_image_text_fn=None) -> tuple:
-    """Support either multipart file upload or base64 JSON {file_name, file_data} for PDF, DOCX, TXT, and Images."""
+def _read_request_file_text(
+    data: dict,
+    extract_image_text_fn=None,
+    *,
+    name_key: str = "file_name",
+    data_key: str = "file_data",
+    form_key: str = "file",
+) -> tuple:
+    """Support either multipart file upload or base64 JSON {file_name, file_data} for PDF, DOCX, PPTX, TXT, and Images (max 5 MB)."""
     fname = ""
     raw = b""
     mime_hint = ""
-    if request.files and "file" in request.files:
-        f = request.files["file"]
+    if request.files and form_key in request.files:
+        f = request.files[form_key]
         fname = f.filename or "upload.txt"
         raw = f.read()
         mime_hint = (f.mimetype or "").lower()
     else:
-        fname = (data.get("file_name") or "").strip()
-        b64 = (data.get("file_data") or "").strip()
+        fname = (data.get(name_key) or "").strip()
+        b64 = (data.get(data_key) or "").strip()
         if fname and b64:
             if "," in b64 and b64.startswith("data:"):
                 hdr, b64 = b64.split(",", 1)
@@ -153,8 +178,8 @@ def _read_request_file_text(data: dict, extract_image_text_fn=None) -> tuple:
 
     if not raw:
         return "", ""
-    if len(raw) > 7 * 1024 * 1024:
-        raise ValueError("Uploaded file must be under 7 MB.")
+    if len(raw) > MAX_STUDIO_UPLOAD_BYTES:
+        raise ValueError("Uploaded file must be 5 MB or smaller.")
 
     ext = (fname.rsplit(".", 1)[-1] if "." in (fname or "") else "").lower()
     is_img = mime_hint.startswith("image/") or ext in ("png", "jpg", "jpeg", "webp", "gif")
@@ -1828,6 +1853,13 @@ def create_ai_studio_blueprint(
 
         try:
             fname, extracted = _read_request_file_text(data, extract_image_text_fn=extract_image_text_fn)
+            ref_name, ref_extracted = _read_request_file_text(
+                data,
+                extract_image_text_fn=extract_image_text_fn,
+                name_key="ref_file_name",
+                data_key="ref_file_data",
+                form_key="ref_file",
+            )
         except Exception as exc:
             return jsonify({"error": f"Could not read uploaded file: {exc}"}), 400
 
@@ -1835,12 +1867,17 @@ def create_ai_studio_blueprint(
             return jsonify({"error": "Enter a topic/prompt or upload a PDF/DOCX file."}), 400
 
         source_block = f"\n\nSource Document ({fname}):\n{extracted[:9000]}" if extracted else ""
+        ref_block = (
+            f"\n\nReference Presentation/PDF ({ref_name}) — follow this reference file's slide flow, section cadence, tone, and formatting style when structuring the new presentation:\n{ref_extracted[:6000]}"
+            if ref_extracted
+            else ""
+        )
         sys_prompt = (
             f"Create a professional, presentation-ready PowerPoint deck with EXACTLY {slide_count} slides.\n"
             f"Title preference: {title_hint or 'Choose a compelling title'}\n"
             f"Preferred layout style: {layout} (allowed per-slide values: title, bullets, two_col, highlight, summary)\n"
             f"Topic / Instructions: {prompt or 'Summarize and present the attached document clearly.'}"
-            f"{source_block}\n\n"
+            f"{source_block}{ref_block}\n\n"
             "Return STRICT JSON ONLY (no markdown prose outside JSON) in this exact format:\n"
             "{\n"
             '  "title": "Main Deck Title",\n'
@@ -2008,13 +2045,28 @@ def create_ai_studio_blueprint(
         doc_type = (data.get("doc_type") or "assignment").strip()
         title = (data.get("title") or "").strip()
         prompt = (data.get("prompt") or "").strip()
-        if not prompt and not title:
-            return jsonify({"error": "Enter a document topic or instructions."}), 400
+        try:
+            ref_name, ref_extracted = _read_request_file_text(
+                data,
+                extract_image_text_fn=extract_image_text_fn,
+                name_key="ref_file_name",
+                data_key="ref_file_data",
+                form_key="ref_file",
+            )
+        except Exception as exc:
+            return jsonify({"error": f"Could not read reference file: {exc}"}), 400
+        if not prompt and not title and not ref_extracted:
+            return jsonify({"error": "Enter a document topic or upload a reference DOCX/PDF."}), 400
         label = DOC_TEMPLATES.get(doc_type, "Professional Document")
+        ref_block = (
+            f"\n\nReference Document ({ref_name}) — mirror this reference file's heading hierarchy, section structure, tone, and formatting style:\n{ref_extracted[:7000]}"
+            if ref_extracted
+            else ""
+        )
         sys_prompt = (
             f"Write a thorough, cleanly structured, publication-ready **{label}**.\n"
             f"Title: {title or 'Create an appropriate formal title'}\n"
-            f"Instructions / Topic: {prompt or title}\n\n"
+            f"Instructions / Topic: {prompt or title or 'Follow the structure and style of the reference document.'}{ref_block}\n\n"
             "Format the response as clean semantic HTML body content ONLY (no <html>, <head>, <body>, or markdown code fences). "
             "Use <h1>, <h2>, <h3>, <p>, <ul>/<li>, <ol>/<li>, <b>, <i>, and <table><tr><th>/<td> where helpful so it renders beautifully in an editable document editor and exports cleanly to DOCX and PDF. "
             "For any mathematical equations, wrap standalone formulas in <div class=\"math-block\">...</div> using clean Unicode math symbols (e.g., x², √, ±, ∫, ∑, π, α, β, ≤, ≥, ≠, →) or LaTeX $$...$$ / $...$."
