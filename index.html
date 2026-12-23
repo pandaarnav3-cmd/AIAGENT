@@ -16,7 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<link rel="stylesheet" href="css/style.css?v=24">
+<link rel="stylesheet" href="css/style.css?v=25">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -161,6 +161,11 @@
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>AI Question Paper</span>
         <span class="nav-lock-badge" id="navQpaperLock" hidden title="Locked — Upgrade plan to unlock">🔒</span>
+      </button>
+      <button type="button" class="feature-btn" id="navHandwrite" data-view="handwrite">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+        <span>AI HandWrite Studio</span>
+        <span class="nav-lock-badge" id="navHandwriteLock" hidden title="Locked — Upgrade plan to unlock">🔒</span>
       </button>
       <button type="button" class="feature-btn" id="navCareer" data-view="career">
         <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
@@ -859,6 +864,138 @@
       </div>
     </section>
 
+    <!-- AI HandWrite Studio Panel -->
+    <section id="panelHandwrite" class="tool-panel" hidden>
+      <div class="tool-inner studio-wide">
+        <div class="tool-header">
+          <div>
+            <h2>AI HandWrite Studio</h2>
+            <p class="muted">Create your own personal handwriting font (.TTF) from a template image and convert PDF, DOCX, or TXT files into realistic handwritten documents.</p>
+          </div>
+          <div class="btn-row">
+            <span id="hwQuotaBadge" class="pill">Quota: …</span>
+            <button type="button" class="btn" data-back-chat>Back</button>
+          </div>
+        </div>
+
+        <div id="hwLockBanner" class="studio-lock-banner" hidden>
+          <div class="lock-txt">
+            <strong>🔒 AI HandWrite Studio is Locked</strong>
+            <p id="hwLockMsg" class="muted small" style="margin:4px 0 0">Upgrade to a paid plan or contact the administrator to unlock access.</p>
+          </div>
+          <button type="button" class="btn primary sm" data-go-billing>Take a Paid Plan →</button>
+        </div>
+
+        <!-- Profile Status & Preview Card -->
+        <div class="card-panel" style="margin-bottom:1rem">
+          <div class="doc-head-row" style="margin-bottom:.65rem">
+            <div class="btn-row">
+              <h3 style="margin:0">My Handwriting Profile</h3>
+              <span id="hwStatusPill" class="pill">Not Created</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn primary sm" id="hwOpenCreatorBtn">Create Handwriting Profile</button>
+              <button type="button" class="btn sm danger-outline" id="hwDelProfileBtn" hidden>Delete Profile</button>
+            </div>
+          </div>
+          <div class="hw-stats-row">
+            <div><span class="muted small">Profile ID</span><strong id="hwProfileId">—</strong></div>
+            <div><span class="muted small">Characters Mapped</span><strong id="hwCharCount">—</strong></div>
+            <div><span class="muted small">Created</span><strong id="hwCreatedAt">—</strong></div>
+            <div><span class="muted small">Last Updated</span><strong id="hwUpdatedAt">—</strong></div>
+          </div>
+          <div class="hw-sample-wrap">
+            <img id="hwSamplePreview" alt="Personal handwriting preview" hidden>
+            <div id="hwSampleEmpty" class="muted small">No personal handwriting font generated yet. Download the template below and upload your filled sheet to build your custom .TTF font.</div>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <!-- Step 1: Handwriting Profile Creation -->
+          <div class="card-panel" id="hwCreatorCard">
+            <h3>1. Handwriting Profile Creator</h3>
+            <p class="muted small" style="margin:0">Download the A4 template, write each character (A–Z, a–z, 0–9, punctuation) clearly inside its box using dark ink without touching borders, and upload a photo or scan.</p>
+            <button type="button" class="btn" id="hwDownloadTemplateBtn">⬇ Download Sample Template (PNG)</button>
+            <label class="field">Upload Filled Template (PNG, JPG, JPEG — max 5 MB)
+              <input id="hwSampleFile" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg">
+            </label>
+            <button type="button" class="btn primary block" id="hwAnalyzeBtn">Upload &amp; Analyze Handwriting</button>
+
+            <div id="hwVerifyWrap" hidden style="margin-top:.85rem">
+              <div id="hwAnalyzeWarnings" class="hw-warn-box" hidden></div>
+              <p id="hwAnalyzeSummary" class="muted small" style="margin:.4rem 0 .6rem"></p>
+              <div id="hwCharGrid" class="hw-char-grid"></div>
+              <button type="button" class="btn primary block" id="hwGenFontBtn" style="margin-top:.75rem">Generate Personal Font (.TTF)</button>
+            </div>
+          </div>
+
+          <!-- Step 2: Document Conversion & Preview -->
+          <div class="card-panel" id="hwConvertCard">
+            <h3>2. Convert Document to My Handwriting</h3>
+            <label class="field">Upload Document (PDF, DOCX, TXT — max 5 MB)
+              <input id="hwDocFile" type="file" accept=".pdf,.docx,.txt">
+            </label>
+            <div class="field-row-2">
+              <label class="field">Paper Style
+                <select id="hwPaperStyle">
+                  <option value="ruled">Ruled Notebook Paper</option>
+                  <option value="plain">Plain White Paper</option>
+                  <option value="grid">Grid Paper</option>
+                </select>
+              </label>
+              <label class="field">Ink Colour
+                <select id="hwInkColour">
+                  <option value="blue">Blue Ink</option>
+                  <option value="black">Black Ink</option>
+                  <option value="red">Red Ink</option>
+                </select>
+              </label>
+            </div>
+            <div class="field-row-3">
+              <label class="field">Size (px)
+                <input id="hwFontSize" type="number" min="18" max="42" value="28">
+              </label>
+              <label class="field">Line Spacing
+                <input id="hwLineSpacing" type="number" min="1.15" max="2.1" step="0.05" value="1.45">
+              </label>
+              <label class="field">Margins
+                <select id="hwMargin">
+                  <option value="normal">Normal</option>
+                  <option value="narrow">Narrow</option>
+                  <option value="wide">Wide</option>
+                </select>
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn primary" id="hwConvertBtn" style="flex:1">Convert Document</button>
+              <button type="button" class="btn" id="hwRegenBtn">Regenerate</button>
+            </div>
+
+            <div id="hwPreviewBox" hidden style="margin-top:1rem">
+              <div class="doc-head-row" style="margin-bottom:.5rem">
+                <div class="btn-row">
+                  <button type="button" class="btn sm" id="hwPrevPageBtn">← Prev</button>
+                  <span id="hwPageLabel" class="small muted">Page 1 of 1</span>
+                  <button type="button" class="btn sm" id="hwNextPageBtn">Next →</button>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn sm primary" id="hwDownloadPdfBtn">Download PDF</button>
+                  <button type="button" class="btn sm" id="hwDownloadPngsBtn">Download PNG Pages</button>
+                </div>
+              </div>
+              <div class="hw-preview-page">
+                <img id="hwPreviewImg" alt="Handwritten document page preview">
+              </div>
+            </div>
+
+            <div class="divider-line"></div>
+            <h4>Conversion History</h4>
+            <div id="hwHistoryList" class="saved-mini-list"><div class="muted small">No document conversions yet.</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- User Settings Panel (Profile, Billing Status, Delete Account) -->
     <section id="panelSettings" class="tool-panel" hidden>
       <div class="tool-inner settings-inner">
@@ -1043,7 +1180,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
-<script src="js/app.js?v=37"></script>
+<script src="js/app.js?v=38"></script>
 <script src="js/studio.js?v=9"></script>
+<script src="js/handwrite.js?v=1"></script>
 </body>
 </html>

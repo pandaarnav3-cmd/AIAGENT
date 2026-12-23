@@ -610,6 +610,7 @@ function applyFeatureFlags(f) {
   if ($('navDocs')) $('navDocs').hidden = f.docs_maker_enabled === false;
   if ($('navMindmap')) $('navMindmap').hidden = f.mindmap_enabled === false;
   if ($('navQpaper')) $('navQpaper').hidden = f.qpaper_enabled === false;
+  if ($('navHandwrite')) $('navHandwrite').hidden = f.handwrite_enabled === false;
   $('featureNav').hidden =
     !f.career_advisor_enabled &&
     !f.resume_enabled &&
@@ -618,11 +619,13 @@ function applyFeatureFlags(f) {
     f.ppt_maker_enabled === false &&
     f.docs_maker_enabled === false &&
     f.mindmap_enabled === false &&
-    f.qpaper_enabled === false;
+    f.qpaper_enabled === false &&
+    f.handwrite_enabled === false;
   if (S.view === 'ppt' && f.ppt_maker_enabled === false) switchView('chat');
   if (S.view === 'docs' && f.docs_maker_enabled === false) switchView('chat');
   if (S.view === 'mindmap' && f.mindmap_enabled === false) switchView('chat');
   if (S.view === 'qpaper' && f.qpaper_enabled === false) switchView('chat');
+  if (S.view === 'handwrite' && f.handwrite_enabled === false) switchView('chat');
   if (S.view === 'study' && !f.study_planner_enabled) switchView('chat');
   if (S.view === 'career' && !f.career_advisor_enabled) switchView('chat');
   if (S.view === 'resume' && !f.resume_enabled) switchView('chat');
@@ -814,6 +817,7 @@ function switchView(view) {
   if ($('panelDocs')) $('panelDocs').hidden = view !== 'docs';
   if ($('panelMindmap')) $('panelMindmap').hidden = view !== 'mindmap';
   if ($('panelQpaper')) $('panelQpaper').hidden = view !== 'qpaper';
+  if ($('panelHandwrite')) $('panelHandwrite').hidden = view !== 'handwrite';
   $('panelSettings').hidden = view !== 'settings';
   if ($('convertChatQaBtn')) {
     $('convertChatQaBtn').hidden = !isChat || (S.features && S.features.qa_convert_enabled === false) || !document.querySelector('#messages article.msg.assistant');
@@ -837,6 +841,9 @@ function switchView(view) {
   } else if (view === 'qpaper') {
     $('chatTitle').textContent = 'AI Question Paper Generator';
     if (window.initQpaperView) window.initQpaperView();
+  } else if (view === 'handwrite') {
+    $('chatTitle').textContent = 'AI HandWrite Studio';
+    if (window.initHandwriteView) window.initHandwriteView();
   } else if (view === 'resume') {
     $('chatTitle').textContent = 'Create Your Resume';
     loadResumes();

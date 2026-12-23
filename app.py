@@ -23,6 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from admin_features import create_feature_blueprint
 from ai_studio import create_ai_studio_blueprint
+from handwrite_studio import create_handwrite_blueprint
 from study_planner import create_study_planner_blueprint
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -142,6 +143,7 @@ def ensure_indexes():
             _feature_helpers["ensure_feature_indexes_and_seed"]()
             _study_helpers["ensure_study_indexes"]()
             _studio_helpers["ensure_studio_indexes"]()
+            _handwrite_helpers["ensure_handwrite_indexes"]()
             _indexes_ready = True
         except PyMongoError as exc:
             print(f"Warning: could not ensure MongoDB indexes: {exc}")
@@ -910,6 +912,7 @@ def delete_own_account():
         return jsonify({"error": "Account not found."}), 404
     _study_helpers["delete_user_study_data"](g.user["_id"])
     _studio_helpers["delete_user_studio_data"](g.user["_id"])
+    _handwrite_helpers["delete_user_handwrite_data"](g.user["_id"])
     return jsonify({"ok": True, "message": "Your account and all saved data have been permanently deleted."})
 
 
@@ -1243,6 +1246,16 @@ _studio_bp, _studio_helpers = create_ai_studio_blueprint(
     record_api_usage_fn=_feature_helpers["record_api_key_usage"],
 )
 app.register_blueprint(_studio_bp)
+
+# Register AI HandWrite Studio blueprint (Personal Handwriting Font & Document Converter)
+_handwrite_bp, _handwrite_helpers = create_handwrite_blueprint(
+    db=db,
+    require_auth=require_auth,
+    get_settings=_feature_helpers["get_settings"],
+    get_plan_map=_feature_helpers["get_plan_map"],
+    extract_image_text_fn=_extract_text_from_image,
+)
+app.register_blueprint(_handwrite_bp)
 
 
 # ---------- Static frontend ----------

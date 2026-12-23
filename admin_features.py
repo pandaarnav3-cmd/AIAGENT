@@ -25,6 +25,7 @@ DEFAULT_SETTINGS = {
     "docs_maker_enabled": True,
     "mindmap_enabled": True,
     "qpaper_enabled": True,
+    "handwrite_enabled": True,
     "qa_convert_enabled": True,
     "ppt_default_limit": 5,
     "docs_default_limit": 10,
@@ -69,6 +70,7 @@ DEFAULT_PLANS = [
         "career_limit": 5,
         "mindmap_limit": 0,
         "qpaper_limit": 0,
+        "handwrite_limit": 0,
         "description": "Great for exploring PANDAOX, study help, and basic career discovery.",
         "features": ["20 AI conversations / day", "Gemini + Groq fallback", "Chat history saved", "Career Skill Advisor"],
         "active": True,
@@ -86,6 +88,7 @@ DEFAULT_PLANS = [
         "career_limit": 20,
         "mindmap_limit": 15,
         "qpaper_limit": 15,
+        "handwrite_limit": 10,
         "description": "For active students and developers who build daily.",
         "features": ["100 AI conversations / day", "AI Resume Builder", "10 Q&A → DOCX/PDF conversions", "Full Career Roadmap Advisor", "Priority support"],
         "active": True,
@@ -103,6 +106,7 @@ DEFAULT_PLANS = [
         "career_limit": 50,
         "mindmap_limit": -1,
         "qpaper_limit": -1,
+        "handwrite_limit": -1,
         "description": "High-capacity daily limit for teams, placements, and heavy research.",
         "features": ["500 AI conversations / day", "20 Q&A → DOCX/PDF conversions", "All Pro features", "Custom daily limit support", "Dedicated admin management"],
         "active": True,
@@ -443,6 +447,9 @@ def create_feature_blueprint(
         raw_qp_lim = doc.get("qpaper_limit")
         if raw_qp_lim is None:
             raw_qp_lim = -1 if slug == "enterprise" else (15 if slug == "pro" else 0)
+        raw_hw_lim = doc.get("handwrite_limit")
+        if raw_hw_lim is None:
+            raw_hw_lim = -1 if slug == "enterprise" else (10 if slug == "pro" else 0)
         return {
             "slug": slug,
             "name": doc.get("name", ""),
@@ -455,6 +462,7 @@ def create_feature_blueprint(
             "career_limit": int(raw_career_lim),
             "mindmap_limit": int(raw_mm_lim),
             "qpaper_limit": int(raw_qp_lim),
+            "handwrite_limit": int(raw_hw_lim),
             "description": doc.get("description", ""),
             "features": doc.get("features", []),
             "active": bool(doc.get("active", True)),
@@ -530,6 +538,7 @@ def create_feature_blueprint(
         cr_ov = user.get("career_limit_override")
         mm_ov = user.get("mindmap_limit_override")
         qp_ov = user.get("qpaper_limit_override")
+        hw_ov = user.get("handwrite_limit_override")
         ppt_lim = int(ppt_ov) if isinstance(ppt_ov, (int, float)) else int(s_eff.get("ppt_default_limit", 5))
         docs_lim = int(docs_ov) if isinstance(docs_ov, (int, float)) else int(s_eff.get("docs_default_limit", 10))
         raw_plan_mm = pdoc.get("mindmap_limit")
@@ -538,6 +547,9 @@ def create_feature_blueprint(
         raw_plan_qp = pdoc.get("qpaper_limit")
         plan_qp_lim = int(raw_plan_qp) if isinstance(raw_plan_qp, (int, float)) else (-1 if pslug == "enterprise" else (15 if pslug == "pro" else 0))
         qp_lim = int(qp_ov) if isinstance(qp_ov, (int, float)) else (-1 if unlimited else plan_qp_lim)
+        raw_plan_hw = pdoc.get("handwrite_limit")
+        plan_hw_lim = int(raw_plan_hw) if isinstance(raw_plan_hw, (int, float)) else (-1 if pslug == "enterprise" else (10 if pslug == "pro" else 0))
+        hw_lim = int(hw_ov) if isinstance(hw_ov, (int, float)) else (-1 if unlimited else plan_hw_lim)
         raw_plan_cr = pdoc.get("career_limit")
         plan_cr_lim = int(raw_plan_cr) if isinstance(raw_plan_cr, (int, float)) else (50 if pslug == "enterprise" else (20 if pslug == "pro" else 5))
         cr_lim = int(cr_ov) if isinstance(cr_ov, (int, float)) else plan_cr_lim
@@ -573,6 +585,10 @@ def create_feature_blueprint(
             "qpaper_limit": qp_lim,
             "qpaper_used": int(su_daily.get("qpaper_used", 0)),
             "qpaper_used_total": int(su_doc.get("qpaper_used", 0)),
+            "handwrite_limit_override": hw_ov,
+            "handwrite_limit": hw_lim,
+            "handwrite_used": int(su_daily.get("handwrite_used", 0)),
+            "handwrite_used_total": int(su_doc.get("handwrite_used", 0)),
             "plan_slug": pslug,
             "payment_status": user.get("payment_status", "free"),
             "daily_limit_override": user.get("daily_limit_override"),
@@ -604,6 +620,7 @@ def create_feature_blueprint(
             "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
             "mindmap_enabled": bool(s.get("mindmap_enabled", True)),
             "qpaper_enabled": bool(s.get("qpaper_enabled", True)),
+            "handwrite_enabled": bool(s.get("handwrite_enabled", True)),
             "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
             "maintenance_mode": bool(s.get("maintenance_mode", False)),
             "maintenance_message": str(s.get("maintenance_message") or DEFAULT_SETTINGS["maintenance_message"]),
@@ -1089,6 +1106,7 @@ def create_feature_blueprint(
                     "docs_maker_enabled": bool(settings.get("docs_maker_enabled", True)),
                     "mindmap_enabled": bool(settings.get("mindmap_enabled", True)),
                     "qpaper_enabled": bool(settings.get("qpaper_enabled", True)),
+                    "handwrite_enabled": bool(settings.get("handwrite_enabled", True)),
                     "qa_convert_enabled": bool(settings.get("qa_convert_enabled", True)),
                     "ppt_default_limit": int(settings.get("ppt_default_limit", 5)),
                     "docs_default_limit": int(settings.get("docs_default_limit", 10)),
@@ -1185,7 +1203,7 @@ def create_feature_blueprint(
                     return jsonify({"error": "Document conversion override must be -1 (Unlimited), 0 (Disabled), or a positive integer."}), 400
                 updates["doc_convert_override"] = dc_val
 
-        for ov_key in ("ppt_limit_override", "docs_limit_override", "career_limit_override", "mindmap_limit_override", "qpaper_limit_override"):
+        for ov_key in ("ppt_limit_override", "docs_limit_override", "career_limit_override", "mindmap_limit_override", "qpaper_limit_override", "handwrite_limit_override"):
             if ov_key in data:
                 raw_ov = data.get(ov_key)
                 if raw_ov is None or raw_ov == "":
@@ -1292,6 +1310,7 @@ def create_feature_blueprint(
                     "docs_maker_enabled": bool(s.get("docs_maker_enabled", True)),
                     "mindmap_enabled": bool(s.get("mindmap_enabled", True)),
                     "qpaper_enabled": bool(s.get("qpaper_enabled", True)),
+                    "handwrite_enabled": bool(s.get("handwrite_enabled", True)),
                     "qa_convert_enabled": bool(s.get("qa_convert_enabled", True)),
                     "ppt_default_limit": int(s.get("ppt_default_limit", 5)),
                     "docs_default_limit": int(s.get("docs_default_limit", 10)),
@@ -1326,6 +1345,7 @@ def create_feature_blueprint(
             "docs_maker_enabled",
             "mindmap_enabled",
             "qpaper_enabled",
+            "handwrite_enabled",
             "qa_convert_enabled",
             "maintenance_mode",
             "require_policy_acceptance",
@@ -1403,6 +1423,7 @@ def create_feature_blueprint(
             "career_limit": max(-1, int(data.get("career_limit", 10) if data.get("career_limit") is not None else 10)),
             "mindmap_limit": max(-1, int(data.get("mindmap_limit", 0) if data.get("mindmap_limit") is not None else 0)),
             "qpaper_limit": max(-1, int(data.get("qpaper_limit", 0) if data.get("qpaper_limit") is not None else 0)),
+            "handwrite_limit": max(-1, int(data.get("handwrite_limit", 0) if data.get("handwrite_limit") is not None else 0)),
             "description": (data.get("description") or "").strip(),
             "features": _parse_list_field(data.get("features", [])),
             "active": bool(data.get("active", True)),
@@ -1447,7 +1468,7 @@ def create_feature_blueprint(
                 updates["career_limit"] = max(-1, int(data.get("career_limit", 10)))
             except (TypeError, ValueError):
                 return jsonify({"error": "Career Advisor limit must be -1 (Unlimited), 0, or a positive integer."}), 400
-        for pfield, plabel in (("mindmap_limit", "Mind Map"), ("qpaper_limit", "Question Paper")):
+        for pfield, plabel in (("mindmap_limit", "Mind Map"), ("qpaper_limit", "Question Paper"), ("handwrite_limit", "HandWrite Studio")):
             if pfield in data:
                 try:
                     updates[pfield] = max(-1, int(data.get(pfield, 0)))
@@ -1810,6 +1831,8 @@ def create_feature_blueprint(
         resumes_col.delete_many({"user_id": oid})
         usage_col.delete_many({"user_id": oid})
         payments_col.delete_many({"user_id": oid})
+        db["handwriting_profiles"].delete_many({"user_id": oid})
+        db["handwriting_conversions"].delete_many({"user_id": oid})
         return True
 
     return bp, {

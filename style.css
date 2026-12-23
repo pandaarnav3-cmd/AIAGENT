@@ -741,3 +741,39 @@ button,input,select,textarea{font:inherit;color:inherit}
   border:1px solid rgba(239,68,68,.35);
 }
 .studio-lock-banner[hidden]{display:none}
+.hw-stats-row{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.75rem;
+  padding:.65rem .8rem;border:1px solid var(--line);border-radius:10px;background:var(--bg);margin-bottom:.75rem;
+}
+.hw-stats-row > div{display:flex;flex-direction:column;gap:2px}
+.hw-sample-wrap{
+  border:1px dashed var(--line);border-radius:10px;padding:.65rem;background:#fdfcf8;text-align:center;
+}
+.hw-sample-wrap img{max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto}
+.hw-warn-box{
+  padding:.55rem .75rem;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);
+  font-size:.82rem;color:#b45309;display:flex;flex-direction:column;gap:2px;
+}
+.hw-char-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:.45rem;
+  max-height:360px;overflow-y:auto;padding:.25rem;border:1px solid var(--line);border-radius:10px;background:var(--bg);
+}
+.hw-cell-card{
+  border:1px solid var(--line);border-radius:8px;background:var(--card);padding:.3rem;display:flex;flex-direction:column;gap:.25rem;
+}
+.hw-cell-card.missing{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.04)}
+.hw-cell-card.unclear{border-color:rgba(245,158,11,.6)}
+.hw-cell-img-wrap{
+  height:48px;display:grid;place-items:center;background:#fff;border-radius:5px;overflow:hidden;border:1px solid var(--line);
+}
+.hw-cell-img-wrap img{max-width:44px;max-height:44px;object-fit:contain}
+.hw-cell-foot{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.hw-char-inp{
+  width:28px;text-align:center;font-weight:700;border:1px solid var(--line);border-radius:5px;padding:1px 2px;background:var(--bg);font-size:.84rem;
+}
+.hw-preview-page{
+  border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#f8fafc;max-height:580px;overflow-y:auto;
+}
+.hw-preview-page img{width:100%;height:auto;display:block}
+.hw-hist-info{min-width:0;flex:1}
+.hw-disabled{opacity:.7}
